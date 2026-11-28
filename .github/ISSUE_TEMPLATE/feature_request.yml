@@ -1,0 +1,56 @@
+name: Feature Request
+description: Propose a new feature, API enhancement, or platform target for btleplug4Java
+title: "[Feature]: "
+labels: ["enhancement"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting a feature! Please provide details to help us understand the motivation, use cases, and technical requirements.
+
+  - type: textarea
+    id: feature-description
+    attributes:
+      label: Feature Description
+      description: A clear and concise description of the feature or enhancement you would like added.
+      placeholder: Describe the desired functionality or API extension...
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem-or-usecase
+    attributes:
+      label: Motivation & Use Case
+      description: Is this feature related to a specific problem or use case? What problem does it solve?
+      placeholder: e.g. In our application, we need to handle BLE MTU negotiation or read specific advertising manufacturer data...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Proposed Solution or API Design
+      description: How should this look in Java or Rust FFI? Any proposed method signatures, classes, or events?
+      placeholder: |
+        e.g. Add a method to BluetoothDevice:
+        `CompletableFuture<Integer> requestMtu(int mtu)`
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative approaches or workarounds you've explored.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional Context
+      description: Any other context, references to `btleplug` crate capabilities, or relevant BLE specifications.
+    validations:
+      required: false

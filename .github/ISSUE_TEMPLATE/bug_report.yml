@@ -1,0 +1,130 @@
+name: Bug Report
+description: Report an issue or bug with btleplug4Java
+title: "[Bug]: "
+labels: ["bug"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! Because Bluetooth Low Energy (BLE) behavior varies across operating systems and hardware adapters, detailed environment and device information is essential for diagnosing issues.
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I have searched [existing issues](https://github.com/xenomorph816/btleplug4java/issues) to ensure this is not a duplicate.
+          required: true
+        - label: I have reviewed the [Troubleshooting guide](https://github.com/xenomorph816/btleplug4java#troubleshooting) in the README (e.g. `UnsatisfiedLinkError`, platform permissions).
+          required: false
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      description: Which operating system and architecture are you running?
+      options:
+        - Windows (x86-64)
+        - macOS (Apple Silicon / aarch64)
+        - macOS (Intel / x86-64)
+        - Linux (x86-64)
+        - Linux (aarch64 / ARM)
+        - Other (please specify below)
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: OS Version & Kernel
+      description: Exact OS version and kernel if applicable.
+      placeholder: e.g. Windows 11 23H2, Ubuntu 24.04 LTS (kernel 6.8), macOS Sonoma 14.4
+    validations:
+      required: true
+
+  - type: input
+    id: jdk-version
+    attributes:
+      label: JDK Version & Distribution
+      description: btleplug4Java requires JDK 21+.
+      placeholder: e.g. Eclipse Temurin 21.0.3, OpenJDK 21.0.2
+    validations:
+      required: true
+
+  - type: input
+    id: library-version
+    attributes:
+      label: btleplug4Java Version
+      description: The release version from Maven/Gradle or git commit hash.
+      placeholder: e.g. 0.5.0, main branch @ commit 1a2b3c4
+    validations:
+      required: true
+
+  - type: input
+    id: rust-version
+    attributes:
+      label: Rust / Cargo Version (if compiling from source)
+      description: Required if compiling the native `rust-ffi` library (btleplug4Java requires Rust 1.85+).
+      placeholder: e.g. rustc 1.85.0
+    validations:
+      required: false
+
+  - type: input
+    id: ble-hardware
+    attributes:
+      label: Bluetooth Adapter & Target Device
+      description: Host Bluetooth controller/chipset and target BLE peripheral device model or firmware.
+      placeholder: e.g. Host: Intel Wi-Fi 6E AX210 / Device: Polar H10 Heart Rate Monitor (Firmware 3.2.1)
+    validations:
+      required: false
+
+  - type: textarea
+    id: bug-description
+    attributes:
+      label: Describe the Bug
+      description: A clear and concise description of what the problem is.
+      placeholder: Provide a clear summary of what went wrong.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Detailed steps to reproduce the issue, or a minimal reproducible Java code snippet.
+      placeholder: |
+        1. Initialize BluetoothManager: `BluetoothManager manager = BluetoothManager.getInstance();`
+        2. Call `manager.startScan()`
+        3. Attempt to connect to target device
+        4. Observe the failure...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+      placeholder: e.g. Device should connect and GATT discovery complete event should fire.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual-behavior
+    attributes:
+      label: Actual Behavior & Error Logs
+      description: What actually occurred? Include full Java exception stack traces, SLF4J logs, or native stderr outputs (`eprintln!` or Rust panics).
+      placeholder: Paste stack traces, terminal logs, or exceptions here...
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional Context
+      description: Any other relevant context, JNA system property overrides (`jna.library.path`), or permission settings.
+    validations:
+      required: false

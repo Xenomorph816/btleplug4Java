@@ -1,0 +1,183 @@
+plugins {
+    id 'java'
+    id 'maven-publish'
+    id 'jacoco'
+}
+
+group = 'io.github.xenomorph816'
+version = '0.5.0'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    withJavadocJar()
+    withSourcesJar()
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+            groupId = 'io.github.xenomorph816'
+            artifactId = 'btleplug4java'
+            version = '0.5.0'
+            pom {
+                name = 'btleplug4Java'
+                description = 'Java wrapper for the Rust btleplug Bluetooth Low Energy library via JNA'
+                url = 'https://github.com/Xenomorph816/btleplug4Java'
+                licenses {
+                    license {
+                        name = 'BSD-3-Clause'
+                        url = 'https://opensource.org/licenses/BSD-3-Clause'
+                    }
+                }
+                developers {
+                    developer {
+                        id = 'Xenomorph816'
+                        name = 'Xenomorph816'
+                    }
+                }
+                scm {
+                    connection = 'scm:git:git://github.com/Xenomorph816/btleplug4Java.git'
+                    developerConnection = 'scm:git:ssh://github.com:Xenomorph816/btleplug4Java.git'
+                    url = 'https://github.com/Xenomorph816/btleplug4Java'
+                }
+            }
+        }
+    }
+}
+
+//Helper to determine the target JNA platform directory name
+def getJnaPlatform() {
+    String os = System.getProperty("os.name").toLowerCase()
+    String arch = System.getProperty("os.arch").toLowerCase()
+
+    String osPart
+    if (os.contains("win")) {
+        osPart = "win32"
+    } else if (os.contains("mac") || os.contains("darwin")) {
+        osPart = "darwin"
+    } else if (os.contains("linux")) {
+        osPart = "linux"
+    } else {
+        throw new GradleException("Unsupported operating system for native compilation: $os")
+    }
+
+    String archPart
+    if (arch in ["amd64", "x86_64"]) {
+        archPart = "x86-64"
+    } else if (arch in ["aarch64", "arm64"]) {
+        archPart = "aarch64"
+    } else {
+        throw new GradleException("Unsupported architecture: $arch")
+    }
+
+    return "${osPart}-${archPart}"
+}
+
+//Helper to determine the OS-specific native library filename
+def getNativeLibFileName() {
+    String os = System.getProperty("os.name").toLowerCase()
+    if (os.contains("win")) {
+        return "btleplug_4_java.dll"
+    } else if (os.contains("mac") || os.contains("darwin")) {
+        return "libbtleplug_4_java.dylib"
+    } else {
+        return "libbtleplug_4_java.so"
+    }
+}
+
+//Task to compile the Rust project using Cargo
+tasks.register('cargoBuild', Exec) {
+    description = 'Compiles the Rust FFI library in release mode.'
+    group = 'build'
+
+    workingDir file('rust-ffi')
+
+    // On Windows, Exec tasks sometimes need to be routed through cmd.exe
+    if (System.getProperty("os.name").toLowerCase().contains("win")) {
+        commandLine 'cmd', '/c', 'cargo', 'build', '--release'
+    } else {
+        def cargoBinPath = "${System.getProperty('user.home')}/.cargo/bin"
+        def currentPath = environment.getOrDefault("PATH", "")
+        environment 'PATH', "${currentPath}:${cargoBinPath}"
+        commandLine 'cargo', 'build', '--release'
+    }
+}
+
+//Task to copy the compiled binary into the correct Java resources folder
+tasks.register('copyNativeLib', Copy) {
+    description = 'Copies the compiled Rust binary into the JNA resources directory.'
+    group = 'build'
+
+    // Ensure the Rust binary is compiled first
+    dependsOn cargoBuild
+
+    def jnaPlatform = getJnaPlatform()
+    def libName = getNativeLibFileName()
+
+    from file("rust-ffi/target/release/${libName}")
+    into file("src/main/resources/${jnaPlatform}")
+
+    // Log the action to the console for easier debugging
+    doFirst {
+        logger.lifecycle("Target JNA directory: src/main/resources/${jnaPlatform}")
+        logger.lifecycle("Copying native library: ${libName}")
+    }
+}
+
+//Tie the copy task directly into the standard Java build pipeline
+processResources.dependsOn copyNativeLib
+sourcesJar.dependsOn(copyNativeLib)
+
+dependencies {
+    testImplementation platform('org.junit:junit-bom:6.0.0')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'org.mockito:mockito-core:5.16.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    implementation 'net.java.dev.jna:jna-jpms:5.19.1'
+    implementation 'net.java.dev.jna:jna-platform-jpms:5.19.1'
+    implementation 'com.google.code.gson:gson:2.14.0'
+    implementation 'org.slf4j:slf4j-api:2.0.18'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.18'
+}
+
+test {
+    useJUnitPlatform()
+    finalizedBy jacocoTestReport
+}
+
+jacoco {
+    toolVersion = '0.8.13'
+}
+
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+        html.required = true
+        csv.required = false
+    }
+}
+
+jacocoTestCoverageVerification {
+    dependsOn test
+    violationRules {
+        rule {
+            limit {
+                counter = 'LINE'
+                value = 'COVEREDRATIO'
+                minimum = 0.90
+            }
+            limit {
+                counter = 'BRANCH'
+                value = 'COVEREDRATIO'
+                minimum = 0.80
+            }
+        }
+    }
+}
+
+check.dependsOn jacocoTestCoverageVerification

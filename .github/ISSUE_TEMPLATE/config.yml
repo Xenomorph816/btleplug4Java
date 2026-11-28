@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/xenomorph816/btleplug4java/discussions
+    about: Ask general questions, request help with BLE setups, or discuss ideas before opening an issue.
+  - name: Documentation & Troubleshooting
+    url: https://github.com/xenomorph816/btleplug4java#troubleshooting
+    about: Check the README for troubleshooting UnsatisfiedLinkError and platform-specific permissions.
