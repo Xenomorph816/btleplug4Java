@@ -3,7 +3,7 @@
 ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)
 ![License](https://img.shields.io/badge/License-BSD_3--Clause-green.svg)
 
-A Java library for Bluetooth Low Energy (BLE) communication that wraps the robust Rust [btleplug](https://github.com/btleplug/btleplug) library via JNA (Java Native Access).
+A Java library for Bluetooth Low Energy (BLE) communication that wraps the robust Rust [btleplug](https://github.com/deviceplug/btleplug) library via JNA (Java Native Access).
 
 ## Table of Contents
 
