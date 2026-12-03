@@ -340,6 +340,7 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
                             detectedDevice.addBluetoothCharacteristic(nextbluetoothCharacteristic);
                         }
                         detectedDevice.setConnected();
+                        detectedDevice.clearDiscoveryInProcess();
                         processBluetoothDeviceDiscoveryCompleteForAllServiceListener(detectedDevice);
                         processDiscoveryCompleteForBluetoothDevice(detectedDevice);
                         BluetoothDeviceDiscoveryCompleteEvent bluetoothDeviceDiscoveryCompleteEvent = new BluetoothDeviceDiscoveryCompleteEvent(detectedDevice);
@@ -487,7 +488,17 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
             @Override
             public void invoke(String deviceId, String errorMessage) {
                 Logger logger = BluetoothManager.getLogger();
-                String errorLog = "ERROR: " + deviceId + " - " + errorMessage;
+                String errorLog;
+                if(deviceId != null){
+                    errorLog = "ERROR: " + deviceId + " - " + errorMessage;
+                    BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
+                    if(bluetoothDevice != null){
+                        bluetoothDevice.clearDiscoveryInProcess();
+                        bluetoothDevice.clearConnectionInProcess();
+                    }
+                } else {
+                    errorLog = "ERROR: " + errorMessage;
+                }
                 logger.error(errorLog);
                 BluetoothEventError bluetoothEventError =  BluetoothEventError.buildBluetoothEventError(deviceId, errorMessage);
                 addBluetoothEvent(bluetoothEventError);
@@ -703,6 +714,8 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
         BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
         CompletableFuture<BluetoothEventDisconnectionComplete> completableFutureBluetoothEventDisconnectionComplete = getCompletableFutureOnDeviceDisconnectionCompleteEvent();
         if(bluetoothDevice != null){
+            bluetoothDevice.clearConnectionInProcess();
+            bluetoothDevice.clearDiscoveryInProcess();
             bluetoothDevice.setDisconnected();
             publishBluetoothEvent(bluetoothEventDisconnectionComplete);
             if(completableFutureBluetoothEventDisconnectionComplete != null){
@@ -722,6 +735,8 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
         try{
             bluetoothDevice.disconnect();
         } catch (Exception exception) {
+            bluetoothDevice.clearConnectionInProcess();
+            bluetoothDevice.clearDiscoveryInProcess();
             Logger logger = BluetoothManager.getLogger();
             logger.error(exception.getMessage(),exception);
             if(completableFutureBluetoothEventDisconnectionComplete != null){
