@@ -491,11 +491,6 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
                 String errorLog;
                 if(deviceId != null){
                     errorLog = "ERROR: " + deviceId + " - " + errorMessage;
-                    BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
-                    if(bluetoothDevice != null){
-                        bluetoothDevice.clearDiscoveryInProcess();
-                        bluetoothDevice.clearConnectionInProcess();
-                    }
                 } else {
                     errorLog = "ERROR: " + errorMessage;
                 }
@@ -670,6 +665,11 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
      * @param bluetoothEventError the event containing the data to process
      */
     private void processBluetoothEventError(BluetoothEventError bluetoothEventError) {
+        String deviceId = bluetoothEventError.getDeviceId();
+        BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
+        if(bluetoothDevice != null){
+            bluetoothDevice.clearDiscoveryInProcess();
+        }
         processBluetoothEventErrorForAllServiceListener(bluetoothEventError);
         processBluetoothErrorForAllDeviceListener(bluetoothEventError);
         publishBluetoothEvent(bluetoothEventError);
