@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'io.github.xenomorph816'
-version = '0.5.0'
+version = '0.5.1'
 
 repositories {
     mavenCentral()
@@ -22,7 +22,7 @@ publishing {
             from components.java
             groupId = 'io.github.xenomorph816'
             artifactId = 'btleplug4java'
-            version = '0.5.0'
+            version = '0.5.1'
             pom {
                 name = 'btleplug4Java'
                 description = 'Java wrapper for the Rust btleplug Bluetooth Low Energy library via JNA'
