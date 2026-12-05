@@ -25,7 +25,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 use std::time::Instant;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 // SAFETY (lifetime contract): every callback below is invoked synchronously from
 // the Rust side, and all pointer arguments (id, name, data, ...) point into temporary
@@ -152,6 +152,15 @@ static PERIPHERALS: OnceLock<RwLock<HashMap<String, Peripheral>>> = OnceLock::ne
 // when two GATT connects for the same peripheral overlap. Entries are released
 // by a Drop guard so an aborted or panicking task cannot leak a reservation.
 static PENDING_CONNECTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+// Global FIFO gate serializing BLE connect attempts across all devices so a
+// queued device does not burn its CONNECT_ATTEMPT_TIMEOUT waiting behind an
+// earlier connect in the controller/kernel.
+static CONNECT_GATE: OnceLock<Semaphore> = OnceLock::new();
+
+fn connect_gate() -> &'static Semaphore {
+    CONNECT_GATE.get_or_init(|| Semaphore::new(1))
+}
 
 // True while the scan event loop is running. Guards against spawning it twice.
 static SCAN_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -1032,15 +1041,26 @@ pub extern "C" fn blue_tooth_connect(id: *const c_char) -> i32 {
 
         match target_peripheral {
             Some(peripheral) => {
+                // Serialize connects across devices before pausing scan or starting
+                // the per-attempt timeout clock.
+                let Ok(permit) = connect_gate().acquire().await else {
+                    return;
+                };
+                if SHUTDOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+
                 // Dropped at the end of this arm (after the callbacks below). The
                 // scan restarts after SCAN_RESUME_DELAY unless GATT discovery (or
                 // another connect) takes a hold first.
                 let _scan_pause = pause_scan(&callbacks).await;
                 let result = connect_with_retries(&peripheral).await;
-                // Release the per-device reservation before reporting, so the scan
-                // loop's disconnect handling treats this connect as finished and a
-                // retry from the failure callback is not rejected as "in progress".
+                // Release the per-device reservation and global gate before reporting,
+                // so the scan loop's disconnect handling treats this connect as finished,
+                // a retry from the failure callback is not rejected as "in progress",
+                // and the next queued device can begin immediately.
                 drop(reservation);
+                drop(permit);
                 match result {
                     Ok(()) => {
                         mark_device_connected(&target_id);
@@ -2173,6 +2193,9 @@ pub extern "C" fn blue_tooth_shutdown() -> i32 {
 
     SHUTDOWN.store(true, Ordering::SeqCst);
     SCAN_ACTIVE.store(false, Ordering::SeqCst);
+    if let Some(gate) = CONNECT_GATE.get() {
+        gate.close();
+    }
 
     // Stop delivering device events: the scan loop task is cancelled at its next
     // await point (abort is non-blocking and safe to call from any thread).
@@ -2753,6 +2776,93 @@ mod tests {
         assert!(
             ConnectReservation::acquire("reservation-test-device").is_some(),
             "the reservation must be released when its guard is dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_gate_serializes_in_fifo_order() {
+        let active = std::sync::Arc::new(AtomicUsize::new(0));
+        let max_active = std::sync::Arc::new(AtomicUsize::new(0));
+        let order = std::sync::Arc::new(Mutex::new(Vec::new()));
+
+        let initial_permit = connect_gate()
+            .acquire()
+            .await
+            .expect("initial connect gate permit must be acquired");
+
+        let spawn_waiter = |id: usize| {
+            let active = active.clone();
+            let max_active = max_active.clone();
+            let order = order.clone();
+            tokio::spawn(async move {
+                let _permit = connect_gate()
+                    .acquire()
+                    .await
+                    .expect("waiter must acquire connect gate permit");
+                let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(now_active, Ordering::SeqCst);
+                order.lock().unwrap().push(id);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+            })
+        };
+
+        let first = spawn_waiter(1);
+        tokio::task::yield_now().await;
+        let second = spawn_waiter(2);
+        tokio::task::yield_now().await;
+
+        drop(initial_permit);
+        first.await.unwrap();
+        second.await.unwrap();
+
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+        assert_eq!(*order.lock().unwrap(), vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn connect_gate_releases_permit_on_abort_and_panic() {
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let started_task = started.clone();
+
+        let aborted_handle = tokio::spawn(async move {
+            let _permit = connect_gate().acquire().await.unwrap();
+            started_task.notify_one();
+            std::future::pending::<()>().await;
+        });
+
+        started.notified().await;
+        aborted_handle.abort();
+        let _ = aborted_handle.await;
+
+        let panicking_handle = tokio::spawn(async move {
+            let _permit = connect_gate().acquire().await.unwrap();
+            panic!("simulated failure while holding connect gate");
+        });
+        let _ = panicking_handle.await;
+
+        let reacquired = tokio::time::timeout(Duration::from_secs(1), connect_gate().acquire())
+            .await
+            .expect("connect gate permit must not leak after abort or panic")
+            .expect("connect gate must remain open");
+        drop(reacquired);
+    }
+
+    #[tokio::test]
+    async fn closed_connect_gate_rejects_queued_waiter() {
+        let gate = std::sync::Arc::new(Semaphore::new(1));
+        let permit = gate.acquire().await.unwrap();
+
+        let waiter_gate = gate.clone();
+        let waiter = tokio::spawn(async move { waiter_gate.acquire().await.is_ok() });
+        tokio::task::yield_now().await;
+
+        gate.close();
+        drop(permit);
+
+        assert!(
+            !waiter.await.unwrap(),
+            "closing the gate must reject queued waiters instead of proceeding unguarded"
         );
     }
 
