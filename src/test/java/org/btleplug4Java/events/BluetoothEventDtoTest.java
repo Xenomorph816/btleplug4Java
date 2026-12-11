@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -64,20 +65,35 @@ class BluetoothEventDtoTest {
     }
 
     @Test
-    void errorEventExposesDeviceIdAndMessage() {
-        BluetoothEventError event =
-                BluetoothEventError.buildBluetoothEventError("device-1", "something failed");
+    void errorEventExposesDeviceIdMessageCodeAndCharacteristicUuid() {
+        BluetoothEventError event = BluetoothEventError.buildBluetoothEventError(
+                "device-1", "char-1", 306, "something failed");
 
         assertEquals("device-1", event.getDeviceId());
+        assertEquals("char-1", event.getCharacteristicUUID());
+        assertEquals(306, event.getErrorCode());
         assertEquals("something failed", event.getErrorMessage());
     }
 
     @Test
     void errorEventPublicConstructorRetainsValues() {
-        BluetoothEventError event = new BluetoothEventError("device-2", "another failure");
+        BluetoothEventError event = new BluetoothEventError("device-2", "char-2", 311, "another failure");
 
         assertEquals("device-2", event.getDeviceId());
+        assertEquals("char-2", event.getCharacteristicUUID());
+        assertEquals(311, event.getErrorCode());
         assertEquals("another failure", event.getErrorMessage());
+    }
+
+    @Test
+    void errorEventLegacyFactoryDefaultsToUnknownCode() {
+        BluetoothEventError event =
+                BluetoothEventError.buildBluetoothEventError("device-3", "legacy failure");
+
+        assertEquals("device-3", event.getDeviceId());
+        assertNull(event.getCharacteristicUUID());
+        assertEquals(BluetoothEventError.ERROR_CODE_UNKNOWN, event.getErrorCode());
+        assertEquals("legacy failure", event.getErrorMessage());
     }
 
     @Test

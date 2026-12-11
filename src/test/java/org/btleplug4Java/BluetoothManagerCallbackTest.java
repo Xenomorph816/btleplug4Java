@@ -430,18 +430,58 @@ class BluetoothManagerCallbackTest {
         TestFixtures.CollectingSubscriber subscriber = new TestFixtures.CollectingSubscriber();
         manager.subscribe(subscriber);
 
-        callbacks.getErrorCallBack().invoke("device-1", "something went wrong");
+        callbacks.getErrorCallBack().invoke("device-1", "char-1", BtleplugNativeLibrary.ERROR_READ_FAILED,
+                "something went wrong");
 
         assertTrue(deviceListener.errorLatch.await(2, TimeUnit.SECONDS));
         BluetoothEventError deviceError = deviceListener.errorEvent.get();
         assertEquals("device-1", deviceError.getDeviceId());
+        assertEquals("char-1", deviceError.getCharacteristicUUID());
+        assertEquals(BtleplugNativeLibrary.ERROR_READ_FAILED, deviceError.getErrorCode());
         assertEquals("something went wrong", deviceError.getErrorMessage());
 
         assertTrue(serviceListener.errorLatch.await(2, TimeUnit.SECONDS));
         assertEquals("something went wrong", serviceListener.errorEvent.get().getErrorMessage());
+        assertEquals("char-1", serviceListener.errorEvent.get().getCharacteristicUUID());
+        assertEquals(BtleplugNativeLibrary.ERROR_READ_FAILED, serviceListener.errorEvent.get().getErrorCode());
 
         BluetoothEvent published = subscriber.poll(2, TimeUnit.SECONDS);
         assertInstanceOf(BluetoothEventError.class, published);
         assertEquals("something went wrong", ((BluetoothEventError) published).getErrorMessage());
+        assertEquals("char-1", ((BluetoothEventError) published).getCharacteristicUUID());
+        assertEquals(BtleplugNativeLibrary.ERROR_READ_FAILED,
+                ((BluetoothEventError) published).getErrorCode());
+    }
+
+    @Test
+    void errorCallbackSupportsDeviceWithoutCharacteristicUuid() throws Exception {
+        TestFixtures.RecordingDeviceListener deviceListener = new TestFixtures.RecordingDeviceListener();
+        manager.addBluetoothDeviceListener(deviceListener);
+
+        callbacks.getErrorCallBack().invoke("device-2", null,
+                BtleplugNativeLibrary.ERROR_CONNECT_FAILED, "connect failed");
+
+        assertTrue(deviceListener.errorLatch.await(2, TimeUnit.SECONDS));
+        BluetoothEventError error = deviceListener.errorEvent.get();
+        assertEquals("device-2", error.getDeviceId());
+        assertNull(error.getCharacteristicUUID());
+        assertEquals(BtleplugNativeLibrary.ERROR_CONNECT_FAILED, error.getErrorCode());
+        assertEquals("connect failed", error.getErrorMessage());
+    }
+
+    @Test
+    void globalErrorCallbackHasNoDeviceOrCharacteristicUuid() throws Exception {
+        TestFixtures.RecordingDeviceListener deviceListener = new TestFixtures.RecordingDeviceListener();
+        manager.addBluetoothDeviceListener(deviceListener);
+
+        callbacks.getErrorCallBack().invoke(null, null,
+                BtleplugNativeLibrary.ERROR_NO_ADAPTER, "no adapter");
+
+        assertTrue(deviceListener.errorLatch.await(2, TimeUnit.SECONDS));
+        BluetoothEventError error = deviceListener.errorEvent.get();
+        assertNull(error.getDeviceId());
+        assertNull(error.getCharacteristicUUID());
+        assertEquals(BtleplugNativeLibrary.ERROR_NO_ADAPTER, error.getErrorCode());
+        assertEquals("no adapter", error.getErrorMessage());
     }
 }
