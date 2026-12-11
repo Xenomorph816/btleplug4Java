@@ -19,29 +19,69 @@ package org.btleplug4Java.events;
  */
 public class BluetoothEventError implements BluetoothEvent {
 
+    /** Error code used when no more specific code is available. */
+    public static final int ERROR_CODE_UNKNOWN = 1;
+
     /**
      * Factory method to create a new BluetoothEventError.
+     *
+     * @param deviceID            the ID of the device associated with the error, may be {@code null}
+     *                            for global/adapter errors
+     * @param characteristicUUID  the UUID of the characteristic associated with the error, or
+     *                            {@code null} when the failure is not tied to one
+     * @param errorCode           the standardized asynchronous error code
+     * @param errorMsg            the error message
+     * @return a new instance of {@link BluetoothEventError}
+     */
+    public static BluetoothEventError buildBluetoothEventError(String deviceID,
+                                                                String characteristicUUID,
+                                                                int errorCode,
+                                                                String errorMsg) {
+        return new BluetoothEventError(deviceID, characteristicUUID, errorCode, errorMsg);
+    }
+
+    /**
+     * Backwards-compatible factory for an error with an unknown code and no characteristic UUID.
      *
      * @param deviceID  the ID of the device associated with the error
      * @param errorMsg  the error message
      * @return a new instance of {@link BluetoothEventError}
      */
     public static BluetoothEventError buildBluetoothEventError(String deviceID, String errorMsg) {
-        return new BluetoothEventError(deviceID, errorMsg);
+        return new BluetoothEventError(deviceID, null, ERROR_CODE_UNKNOWN, errorMsg);
     }
 
     private final String deviceID;
+    private final String characteristicUUID;
+    private final int errorCode;
     private final String errorMessage;
 
     /**
      * Constructs a new BluetoothEventError.
      *
+     * @param deviceID           The ID of the device associated with the error, may be {@code null}.
+     * @param characteristicUUID The UUID of the characteristic associated with the error, or {@code null}.
+     * @param errorCode          The standardized asynchronous error code.
+     * @param errorMessage       The error message.
+     */
+    public BluetoothEventError(String deviceID,
+                               String characteristicUUID,
+                               int errorCode,
+                               String errorMessage) {
+        this.deviceID = deviceID;
+        this.characteristicUUID = characteristicUUID;
+        this.errorCode = errorCode;
+        this.errorMessage = errorMessage;
+    }
+
+    /**
+     * Backwards-compatible constructor for an error with an unknown code and no characteristic UUID.
+     *
      * @param deviceID     The ID of the device associated with the error.
      * @param errorMessage The error message.
      */
     public BluetoothEventError(String deviceID, String errorMessage) {
-        this.deviceID = deviceID;
-        this.errorMessage = errorMessage;
+        this(deviceID, null, ERROR_CODE_UNKNOWN, errorMessage);
     }
 
     /**
@@ -50,6 +90,24 @@ public class BluetoothEventError implements BluetoothEvent {
     @Override
     public String getDeviceId() {
         return deviceID;
+    }
+
+    /**
+     * Gets the UUID of the characteristic associated with this error.
+     *
+     * @return the characteristic UUID, or {@code null} when the failure is not tied to one
+     */
+    public String getCharacteristicUUID() {
+        return characteristicUUID;
+    }
+
+    /**
+     * Gets the standardized asynchronous error code associated with this event.
+     *
+     * @return the error code
+     */
+    public int getErrorCode() {
+        return errorCode;
     }
 
     /**

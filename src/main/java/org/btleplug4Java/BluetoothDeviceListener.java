@@ -44,7 +44,9 @@ public interface BluetoothDeviceListener {
     /**
      * Called when an error occurs during a Bluetooth operation or on the adapter.
      *
-     * @param bluetoothEventError the BluetoothEventError that contains the device ID (may be {@code null} for global errors) and the associated error message
+     * @param bluetoothEventError the BluetoothEventError that contains the device ID (may be
+     *                            {@code null} for global errors), the optional characteristic UUID,
+     *                            the error code, and the associated error message
      */
     void processOnError(BluetoothEventError bluetoothEventError);
 

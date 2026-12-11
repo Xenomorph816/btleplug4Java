@@ -486,16 +486,22 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
     private BtleplugCallbacks.ErrorCallBack getErrorCallBack(){
         return new BtleplugCallbacks.ErrorCallBack(){
             @Override
-            public void invoke(String deviceId, String errorMessage) {
+            public void invoke(String deviceId, String characteristicsUuid, int errorCode, String errorMessage) {
                 Logger logger = BluetoothManager.getLogger();
-                String errorLog;
+                StringBuilder errorLog = new StringBuilder("ERROR ").append(errorCode);
                 if(deviceId != null){
-                    errorLog = "ERROR: " + deviceId + " - " + errorMessage;
-                } else {
-                    errorLog = "ERROR: " + errorMessage;
+                    errorLog.append(" [").append(deviceId);
+                    if(characteristicsUuid != null){
+                        errorLog.append("/").append(characteristicsUuid);
+                    }
+                    errorLog.append("]");
+                } else if(characteristicsUuid != null){
+                    errorLog.append(" [").append(characteristicsUuid).append("]");
                 }
-                logger.error(errorLog);
-                BluetoothEventError bluetoothEventError =  BluetoothEventError.buildBluetoothEventError(deviceId, errorMessage);
+                errorLog.append(": ").append(errorMessage);
+                logger.error(errorLog.toString());
+                BluetoothEventError bluetoothEventError = BluetoothEventError.buildBluetoothEventError(
+                        deviceId, characteristicsUuid, errorCode, errorMessage);
                 addBluetoothEvent(bluetoothEventError);
             }
         };
@@ -666,9 +672,11 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
      */
     private void processBluetoothEventError(BluetoothEventError bluetoothEventError) {
         String deviceId = bluetoothEventError.getDeviceId();
-        BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
-        if(bluetoothDevice != null){
-            bluetoothDevice.clearDiscoveryInProcess();
+        if(deviceId != null){
+            BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
+            if(bluetoothDevice != null){
+                bluetoothDevice.clearDiscoveryInProcess();
+            }
         }
         processBluetoothEventErrorForAllServiceListener(bluetoothEventError);
         processBluetoothErrorForAllDeviceListener(bluetoothEventError);

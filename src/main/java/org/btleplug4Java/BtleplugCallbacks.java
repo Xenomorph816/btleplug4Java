@@ -147,10 +147,13 @@ public interface BtleplugCallbacks {
         /**
          * Callback invoked when an error occurs during a Bluetooth operation.
          *
-         * @param deviceId     the device identifier, may be {@code null} for global errors
-         * @param errorMessage a human-readable error description
+         * @param deviceId            the device identifier, may be {@code null} for global errors
+         * @param characteristicsUuid the characteristic UUID associated with the failure, may be
+         *                            {@code null} when the failure is not tied to a characteristic
+         * @param errorCode           the standardized asynchronous error code (a positive value)
+         * @param errorMessage        a human-readable error description
          */
-        void invoke(String deviceId, String errorMessage);
+        void invoke(String deviceId, String characteristicsUuid, int errorCode, String errorMessage);
     }
 
     /**

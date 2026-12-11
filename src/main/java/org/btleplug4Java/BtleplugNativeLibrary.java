@@ -91,6 +91,73 @@ public interface BtleplugNativeLibrary extends Library {
      */
     int ERROR_TOKIO_RUNTIME = -9;
 
+    /*
+     * Asynchronous error codes reported through ErrorCallBack and surfaced as
+     * BluetoothEventError#getErrorCode(). These values are ABI: never renumber
+     * an existing code. They are positive so they cannot be confused with the
+     * negative synchronous codes above.
+     */
+
+    /** Asynchronous error code used when no more specific code is available. */
+    int ERROR_UNKNOWN = 1;
+    /** Asynchronous error code: the OS denied permission for the operation. */
+    int ERROR_PERMISSION_DENIED = 2;
+    /** Asynchronous error code: the Tokio runtime could not be initialized. */
+    int ERROR_RUNTIME_INIT_FAILED = 3;
+
+    /** Asynchronous error code: the BLE stack is unavailable. */
+    int ERROR_BLE_STACK_UNAVAILABLE = 100;
+    /** Asynchronous error code: no Bluetooth adapter is available. */
+    int ERROR_NO_ADAPTER = 101;
+    /** Asynchronous error code: starting the scan failed. */
+    int ERROR_SCAN_START_FAILED = 102;
+    /** Asynchronous error code: stopping the scan failed. */
+    int ERROR_SCAN_STOP_FAILED = 103;
+    /** Asynchronous error code: resuming the scan failed. */
+    int ERROR_SCAN_RESUME_FAILED = 104;
+    /** Informational error code: there was no active scan to stop. */
+    int ERROR_NO_ACTIVE_SCAN = 105;
+    /** Asynchronous error code: the scan event stream ended unexpectedly. */
+    int ERROR_SCAN_ENDED_UNEXPECTEDLY = 106;
+
+    /** Asynchronous error code: the device was not found. */
+    int ERROR_DEVICE_NOT_FOUND = 200;
+    /** Asynchronous error code: a connect attempt is already in progress. */
+    int ERROR_CONNECT_IN_PROGRESS = 201;
+    /** Asynchronous error code: the connect attempt timed out. */
+    int ERROR_CONNECT_TIMEOUT = 202;
+    /** Asynchronous error code: the connect attempt failed. */
+    int ERROR_CONNECT_FAILED = 203;
+    /** Asynchronous error code: the disconnect attempt failed. */
+    int ERROR_DISCONNECT_FAILED = 204;
+    /** Asynchronous error code: the device is not connected. */
+    int ERROR_NOT_CONNECTED = 205;
+
+    /** Asynchronous error code: GATT service/characteristic discovery failed. */
+    int ERROR_DISCOVERY_FAILED = 300;
+    /** Asynchronous error code: services/characteristics have not been discovered yet. */
+    int ERROR_SERVICES_NOT_DISCOVERED = 301;
+    /** Asynchronous error code: the requested characteristic was not found. */
+    int ERROR_CHARACTERISTIC_NOT_FOUND = 302;
+    /** Asynchronous error code: the characteristic is not readable. */
+    int ERROR_NOT_READABLE = 303;
+    /** Asynchronous error code: the characteristic is not writable. */
+    int ERROR_NOT_WRITABLE = 304;
+    /** Asynchronous error code: the characteristic does not support notify/indicate. */
+    int ERROR_NOT_SUBSCRIBABLE = 305;
+    /** Asynchronous error code: reading the characteristic failed. */
+    int ERROR_READ_FAILED = 306;
+    /** Asynchronous error code: writing the characteristic failed. */
+    int ERROR_WRITE_FAILED = 307;
+    /** Asynchronous error code: subscribing to the characteristic failed. */
+    int ERROR_SUBSCRIBE_FAILED = 308;
+    /** Asynchronous error code: unsubscribing from the characteristic failed. */
+    int ERROR_UNSUBSCRIBE_FAILED = 309;
+    /** Asynchronous error code: the notification listener could not be opened. */
+    int ERROR_NOTIFICATION_LISTENER_FAILED = 310;
+    /** Asynchronous error code: the notification stream ended unexpectedly. */
+    int ERROR_NOTIFICATION_STREAM_ENDED = 311;
+
     /**
      * AtomicReference for holding an instance of BtleplugNativeLibrary.
      */
