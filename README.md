@@ -3,7 +3,7 @@
 ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)
 ![License](https://img.shields.io/badge/License-BSD_3--Clause-green.svg)
 
-A Java library for Bluetooth Low Energy (BLE) communication that wraps the robust Rust [btleplug](https://github.com/deviceplug/btleplug) library via JNA (Java Native Access).
+A Java library for Bluetooth Low Energy (BLE) communication that wraps the robust Rust [btleplug](https://github.com/btleplug/btleplug) library via JNA (Java Native Access).
 
 ## Table of Contents
 
@@ -53,7 +53,7 @@ A Java library for Bluetooth Low Energy (BLE) communication that wraps the robus
 - **Java layer** (`org.btleplug4Java`): High-level BLE API using JNA to call native functions
 - **Rust FFI layer** (`rust-ffi/`): A `cdylib` that bridges btleplug's async Rust API to C-compatible function calls
 - Communication is callback-driven: the Rust side invokes C function pointers passed by Java via a `BlueToothCallbacks` struct
-- Native functions return `0` on success or a negative error code (`-1` through `-9`), which `BluetoothManager` and `BluetoothDevice` translate into the exceptions in `org.btleplug4Java.exception`
+- Native functions return `0` on success or a negative error code (`-1` through `-9`), which `BluetoothManager` and `BluetoothDevice` translate into the checked exceptions in `org.btleplug4Java.exception`. Failures after an operation starts are reported asynchronously via `ErrorCallBack` with a positive error code (the `ERROR_*` constants starting at `ERROR_UNKNOWN = 1` in `BtleplugNativeLibrary`, covering `1..3`, `100..106`, `200..205`, and `300..311`), an optional device ID (`null` for global/adapter errors), an optional characteristic UUID, and a message.
 - The native library is loaded once by `BtleplugNativeLibrary` via JNA from the platform-specific directory on the classpath (or from `jna.library.path` / `java.library.path`)
 
 ## Installation
@@ -72,7 +72,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.xenomorph816:btleplug4java:0.5.1'
+    implementation 'io.github.xenomorph816:btleplug4java:0.5.0'
 }
 ```
 ### Maven
@@ -83,7 +83,7 @@ dependencies {
   <dependency>
     <groupId>io.github.xenomorph816</groupId>
     <artifactId>btleplug4java</artifactId>
-    <version>0.5.1</version>
+    <version>0.5.0</version>
   </dependency>
 ```
 
@@ -205,7 +205,8 @@ public class BleExample {
 
           @Override
           public void processOnError(BluetoothEventError bluetoothEventError) {
-            System.out.println("Error on " + bluetoothEventError.getDeviceId() + ": "
+            System.out.println("Error " + bluetoothEventError.getErrorCode()
+                    + " on " + bluetoothEventError.getDeviceId() + ": "
                     + bluetoothEventError.getErrorMessage());
          }
       };
@@ -242,7 +243,7 @@ A few behaviors the example intentionally keeps simple:
 
 ## Advanced Usage
 
-The Quick Start drives BLE operations by enqueuing events on `BluetoothManager`; the snippets below assume its imports and the `bluetoothManager` and discovered `BluetoothDevice` from that example. The operation examples use the same manager-level event API, while listener and characteristic-inspection examples use `BluetoothDevice` directly. `BluetoothDevice` also exposes the underlying `connect()`, `disconnect()`, `readCharacteristic()`, `writeDataToCharacteristic()`, `subscribe()`, and `unsubscribe()` methods directly; the manager's event loop calls those methods for you.
+The Quick Start drives BLE operations by enqueuing events on `BluetoothManager`; the snippets below assume its imports and the `bluetoothManager` and discovered `BluetoothDevice` from that example. The operation examples use the same manager-level event API, while listener and characteristic-inspection examples use `BluetoothDevice` directly. `BluetoothDevice` also exposes the underlying `connect()`, `disconnect()`, `startDiscovery()`, `readCharacteristic()`, `writeDataToCharacteristic()`, `subscribe()`, and `unsubscribe()` methods directly; the manager's event loop calls those methods for you.
 
 ### Callback-Driven Data Listeners
 To handle incoming data from a characteristic you are subscribed to or reading from, register a data listener:
@@ -290,9 +291,9 @@ if (characteristics != null) {
 }
 ```
 
-Failures that occur after an operation starts (for example, the device disconnects mid-read) are reported asynchronously as `BluetoothEventError` through the manager's listeners and `Flow.Publisher`; they are not thrown from the starting method.
+Failures that occur after an operation starts (for example, the device disconnects mid-read or services have not been discovered yet) are reported asynchronously as `BluetoothEventError` (carrying a positive `BtleplugNativeLibrary.ERROR_*` error code, optional device ID, optional characteristic UUID, and message) through the manager's listeners and `Flow.Publisher`; they are not thrown from the starting method.
 
-Device-found events are emitted when a device is first seen and again when a new advertised service is observed; they are not re-emitted for every advertisement. The cached value returned by `BluetoothDevice.getRssi()` likewise comes from the initial discovery.
+Device-found events are emitted when a device is first seen (to `BluetoothServiceListener`, `BluetoothDeviceListener`, the manager future, and `Flow.Publisher`) and again when a new advertised service UUID is observed on an already-cached device (to `BluetoothServiceListener` and `Flow.Publisher`); they are not re-emitted for every advertisement. The cached value returned by `BluetoothDevice.getRssi()` likewise comes from the initial discovery.
 
 ### Filtering by Service UUID
 `BluetoothServiceListener` receives only devices that advertise a service UUID you care about. Register it with `addBluetoothServiceListener()`; the listener is keyed by the value returned from `getServiceUUID()` (registering a second listener for the same UUID does not replace the first). Note that this listener names its discovery callback `processOnDiscoveryComplete()`, while `BluetoothDeviceListener` uses `processDiscoveryComplete()`.
@@ -500,7 +501,7 @@ Event coverage differs by publisher: `BluetoothManager` publishes discovery, con
 | `src/main/java/org/btleplug4Java/exception/` | Custom exceptions mapped from native error codes |
 | `src/main/resources/<os>-<arch>/` | Precompiled native libraries, laid out by JNA platform name |
 | `src/test/java/org/btleplug4Java/` | Unit tests using JUnit 6 (Jupiter) and Mockito; the native library is replaced with a mock |
-| `src/test/resources/<os>-<arch>/` | Empty platform directories; the tests that exercise native calls inject a mocked `BtleplugNativeLibrary` |
+| `src/test/resources/` | Empty test resources directory; tests that exercise native calls inject a mocked `BtleplugNativeLibrary` |
 | `rust-ffi/` | Rust crate (`btleplug_4_java`) providing the native `cdylib` |
 | `rust-ffi/Cargo.toml` | Rust dependencies (btleplug 0.13.5, Tokio, futures, serde_json, uuid) |
 | `build.gradle` | Gradle build configuration (JNA, Gson, SLF4J, JUnit, Mockito, JaCoCo; `cargoBuild` and `copyNativeLib` tasks) |
@@ -520,7 +521,7 @@ Event coverage differs by publisher: `BluetoothManager` publishes discovery, con
 | `BluetoothDataListener` | Listener for characteristic data from reads and notifications; keyed by characteristic UUID (one listener per UUID) |
 | `BluetoothEvent` | Base interface for all BLE events emitted by `Flow.Publisher` instances |
 | `BluetoothDataEvent` | Interface for enqueued data operations; adds service and characteristic UUID accessors |
-| `BluetoothEventError` | Event carrying a device ID and error message |
+| `BluetoothEventError` | Event carrying an optional device ID (`null` for global/adapter errors), optional characteristic UUID, positive error code, and error message |
 | `BluetoothDeviceFoundEvent` | Discovery event carrying device ID, name, RSSI, and advertised service UUIDs |
 
 ## Troubleshooting
@@ -553,6 +554,7 @@ Since this project spans both Java and Rust, you will need to ensure both enviro
     - Navigate to the `rust-ffi/` directory.
     - Run `cargo fmt` to ensure your code matches the standard Rust formatting.
     - Run `cargo clippy --all-targets -- -D warnings` to catch common mistakes and improve Rust code quality.
+    - Run `cargo test` to execute the Rust unit tests.
     - Build the release binary: `cargo build --release`.
 3. **Make Java Changes:**
     - Write or update JUnit 6 tests in `src/test/java/org/btleplug4Java/`.
