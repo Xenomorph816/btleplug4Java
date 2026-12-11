@@ -90,8 +90,15 @@ pub type SubscribeCompleteCallBack =
 pub type UnsubscribeCompleteCallBack =
     extern "C" fn(id: *const c_char, characteristics_uuid: *const c_char, success: bool);
 
-// Invoked when an asynchronous operation fails; `id` is null for adapter/global errors.
-pub type ErrorCallBack = extern "C" fn(id: *const c_char, error_message: *const c_char);
+// Invoked when an asynchronous operation fails. `id` is null for adapter/global
+// errors and `uuid` is null when the failure is not tied to a characteristic.
+// `error_code` is one of the positive `ERR_*` constants below.
+pub type ErrorCallBack = extern "C" fn(
+    id: *const c_char,
+    uuid: *const c_char,
+    error_code: u32,
+    error_message: *const c_char,
+);
 
 // C-ABI callback table registered by the caller in [`blue_tooth_initialize`].
 #[repr(C)]
@@ -197,7 +204,8 @@ static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static CONNECTED_DEVICES: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
 
 // Single source of truth for both subscriptions and listener tasks
-static DEVICE_SUBSCRIPTIONS: OnceLock<RwLock<HashMap<String, DeviceSubscriptionState>>> = OnceLock::new();
+static DEVICE_SUBSCRIPTIONS: OnceLock<RwLock<HashMap<String, DeviceSubscriptionState>>> =
+    OnceLock::new();
 
 // Upper bound for an explicit `blue_tooth_disconnect` call so a wedged BLE
 // stack cannot hang the disconnect task indefinitely.
@@ -212,7 +220,19 @@ const PROPERTY_RETRY_UNNAMED_DURATION: Duration = Duration::from_millis(300);
 /// Tracks `(last_inspected_instant, has_valid_name)` per device identifier.
 static DISCOVERY_THROTTLE: OnceLock<RwLock<HashMap<String, (Instant, bool)>>> = OnceLock::new();
 
-// Standardized error codes for FFI returns
+// Standardized error codes for FFI returns.
+//
+// These are ABI: never renumber an existing code. Negative values are returned
+// synchronously by the entry points (and map to the checked exceptions in the
+// Java wrapper); positive values are reported asynchronously through
+// `on_error` and stay distinct from the negative synchronous codes.
+//
+// Ranges:
+//   -9..-1  synchronous entry-point failures
+//    1..3   general / asynchronous operation failures
+//  100..106 Bluetooth adapter and scan failures
+//  200..205 Bluetooth connection failures
+//  300..311 Bluetooth GATT failures
 pub const SUCCESS: i32 = 0;
 pub const ERR_NOT_INITIALIZED: i32 = -1;
 pub const ERR_ALREADY_INITIALIZED: i32 = -2;
@@ -223,6 +243,44 @@ pub const ERR_INVALID_UUID_FORMAT: i32 = -6;
 pub const ERR_SHUTDOWN: i32 = -7;
 pub const ERR_INVALID_WRITE_LEN: i32 = -8;
 pub const ERR_TOKIO_RUNTIME: i32 = -9;
+
+// Standardized general error codes
+pub const ERR_UNKNOWN: i32 = 1;
+pub const ERR_PERMISSION_DENIED: i32 = 2;
+pub const ERR_RUNTIME_INIT_FAILED: i32 = 3;
+
+// Standardized bluetooth Adapter and scan error codes
+pub const ERR_BLE_STACK_UNAVAILABLE: i32 = 100;
+pub const ERR_NO_ADAPTER: i32 = 101;
+pub const ERR_SCAN_START_FAILED: i32 = 102;
+pub const ERR_SCAN_STOP_FAILED: i32 = 103;
+pub const ERR_SCAN_RESUME_FAILED: i32 = 104;
+// Informational: stopping a scan that is not running already matches the desired
+// end state. The callback is still emitted for callers that want to observe it.
+pub const ERR_NO_ACTIVE_SCAN: i32 = 105;
+pub const ERR_SCAN_ENDED_UNEXPECTEDLY: i32 = 106;
+
+// Standardized bluetooth connection error codes
+pub const ERR_DEVICE_NOT_FOUND: i32 = 200;
+pub const ERR_CONNECT_IN_PROGRESS: i32 = 201;
+pub const ERR_CONNECT_TIMEOUT: i32 = 202;
+pub const ERR_CONNECT_FAILED: i32 = 203;
+pub const ERR_DISCONNECT_FAILED: i32 = 204;
+pub const ERR_NOT_CONNECTED: i32 = 205;
+
+// Standardized bluetooth GATT error codes
+pub const ERR_DISCOVERY_FAILED: i32 = 300;
+pub const ERR_SERVICES_NOT_DISCOVERED: i32 = 301;
+pub const ERR_CHARACTERISTIC_NOT_FOUND: i32 = 302;
+pub const ERR_NOT_READABLE: i32 = 303;
+pub const ERR_NOT_WRITABLE: i32 = 304;
+pub const ERR_NOT_SUBSCRIBABLE: i32 = 305;
+pub const ERR_READ_FAILED: i32 = 306;
+pub const ERR_WRITE_FAILED: i32 = 307;
+pub const ERR_SUBSCRIBE_FAILED: i32 = 308;
+pub const ERR_UNSUBSCRIBE_FAILED: i32 = 309;
+pub const ERR_NOTIFICATION_LISTENER_FAILED: i32 = 310;
+pub const ERR_NOTIFICATION_STREAM_ENDED: i32 = 311;
 
 // Cached adapter, so stop_scan / restart targets the same adapter that owns the event loop.
 static ADAPTER: OnceLock<RwLock<Option<btleplug::platform::Adapter>>> = OnceLock::new();
@@ -406,18 +464,36 @@ fn is_retryable_connect_error(error: &btleplug::Error) -> bool {
     )
 }
 
+// Maps a btleplug error to the standardized asynchronous error code for the
+// operation that produced it. `fallback` is the operation's own *_FAILED code,
+// used for errors that have no more specific classification.
+fn classify(error: &btleplug::Error, fallback: i32) -> i32 {
+    match error {
+        btleplug::Error::PermissionDenied => ERR_PERMISSION_DENIED,
+        btleplug::Error::NoAdapterAvailable => ERR_NO_ADAPTER,
+        btleplug::Error::DeviceNotFound => ERR_DEVICE_NOT_FOUND,
+        btleplug::Error::NotConnected => ERR_NOT_CONNECTED,
+        _ => fallback,
+    }
+}
+
 // Connects to `peripheral` with up to `CONNECT_MAX_ATTEMPTS` tries, bounding
 // each attempt by `CONNECT_ATTEMPT_TIMEOUT`, clearing any stale link after each
 // failure, and backing off linearly (`CONNECT_RETRY_DELAY * attempt`) between
-// retryable failures.
-async fn connect_with_retries(peripheral: &Peripheral) -> Result<(), String> {
-    let mut last_error = None;
+// retryable failures. Returns the standardized error code alongside the message
+// so the caller can forward both to `on_error`: by the time the connect fails
+// the btleplug error value is gone.
+async fn connect_with_retries(peripheral: &Peripheral) -> Result<(), (i32, String)> {
+    let mut last_error: Option<(i32, String)> = None;
 
     for attempt in 1..=CONNECT_MAX_ATTEMPTS {
         match tokio::time::timeout(CONNECT_ATTEMPT_TIMEOUT, peripheral.connect()).await {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(error)) => {
-                last_error = Some(format!("Failed to connect: {}", error));
+                last_error = Some((
+                    classify(&error, ERR_CONNECT_FAILED),
+                    format!("Failed to connect: {}", error),
+                ));
                 if !is_retryable_connect_error(&error) {
                     // Even a non-retryable failure must finish by clearing any
                     // half-open link (see `clear_stale_link`), or the abandoned
@@ -427,9 +503,12 @@ async fn connect_with_retries(peripheral: &Peripheral) -> Result<(), String> {
                 }
             }
             Err(_) => {
-                last_error = Some(format!(
-                    "Failed to connect: timed out after {} seconds",
-                    CONNECT_ATTEMPT_TIMEOUT.as_secs()
+                last_error = Some((
+                    ERR_CONNECT_TIMEOUT,
+                    format!(
+                        "Failed to connect: timed out after {} seconds",
+                        CONNECT_ATTEMPT_TIMEOUT.as_secs()
+                    ),
                 ));
             }
         }
@@ -441,7 +520,7 @@ async fn connect_with_retries(peripheral: &Peripheral) -> Result<(), String> {
         }
     }
 
-    Err(last_error.unwrap_or_else(|| "Failed to connect".to_string()))
+    Err(last_error.unwrap_or_else(|| (ERR_CONNECT_FAILED, "Failed to connect".to_string())))
 }
 
 // Clear the half-open/stale link after a failed connect attempt. On BlueZ this
@@ -537,7 +616,11 @@ async fn resume_scan(callbacks: &BlueToothCallbacks) {
     if let Some(adapter) = adapter
         && let Err(e) = adapter.start_scan(ScanFilter::default()).await
     {
-        fire_error(callbacks, &format!("Failed to resume scan: {}", e));
+        fire_error(
+            callbacks,
+            classify(&e, ERR_SCAN_RESUME_FAILED),
+            &format!("Failed to resume scan: {}", e),
+        );
     }
 }
 
@@ -564,18 +647,51 @@ fn fire<F: FnOnce(&BlueToothCallbacks)>(callbacks: &BlueToothCallbacks, f: F) {
     }
 }
 
-// Helper: fire an error callback (global error, no device ID).
-fn fire_error(callbacks: &BlueToothCallbacks, msg: &str) {
-    if let Ok(c_err) = cstring(msg) {
-        fire(callbacks, |cb| (cb.on_error)(ptr::null(), c_err.as_ptr()));
+// Helper: make a message safe for the C string boundary by removing interior
+// NUL bytes (the scan path already does this for device names). Without this a
+// single NUL would make `CString::new` fail and drop the whole error callback,
+// including its code.
+fn sanitize_message(msg: &str) -> String {
+    if msg.contains('\0') {
+        msg.replace('\0', "")
+    } else {
+        msg.to_string()
     }
 }
 
-// Helper: fire an error callback with a device ID.
-fn fire_error_for_device(callbacks: &BlueToothCallbacks, device_id: &str, msg: &str) {
-    if let (Ok(c_id), Ok(c_err)) = (cstring(device_id), cstring(msg)) {
-        fire(callbacks, |cb| (cb.on_error)(c_id.as_ptr(), c_err.as_ptr()));
+// Helper: fire an error callback (global error, no device ID).
+fn fire_error(callbacks: &BlueToothCallbacks, error_code: i32, msg: &str) {
+    let msg = sanitize_message(msg);
+    if let Ok(c_err) = cstring(&msg) {
+        fire(callbacks, |cb| {
+            (cb.on_error)(ptr::null(), ptr::null(), error_code as u32, c_err.as_ptr())
+        });
     }
+}
+
+// Helper: fire an error callback with a device ID and, when the failure is tied
+// to one, the characteristic UUID.
+fn fire_error_for_device(
+    callbacks: &BlueToothCallbacks,
+    device_id: &str,
+    error_code: i32,
+    char_uuid: Option<&uuid::Uuid>,
+    msg: &str,
+) {
+    let msg = sanitize_message(msg);
+    let uuid_string = char_uuid.map(uuid::Uuid::to_string);
+    let (Ok(c_id), Ok(c_err)) = (cstring(device_id), cstring(&msg)) else {
+        return;
+    };
+    let c_uuid = uuid_string.as_deref().and_then(|value| cstring(value).ok());
+    fire(callbacks, |cb| {
+        (cb.on_error)(
+            c_id.as_ptr(),
+            c_uuid.as_ref().map_or(ptr::null(), |value| value.as_ptr()),
+            error_code as u32,
+            c_err.as_ptr(),
+        )
+    });
 }
 
 // Tears down any running notification relay and marks the device disconnected.
@@ -659,10 +775,15 @@ pub unsafe extern "C" fn blue_tooth_initialize(callbacks: *const BlueToothCallba
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            let error_str = format!("Failed to build Tokio runtime: {}", e);
+            let error_str = sanitize_message(&format!("Failed to build Tokio runtime: {}", e));
             if let Ok(c_error) = CString::new(error_str) {
                 fire(&callbacks, |cb| {
-                    (cb.on_error)(ptr::null(), c_error.as_ptr())
+                    (cb.on_error)(
+                        ptr::null(),
+                        ptr::null(),
+                        ERR_RUNTIME_INIT_FAILED as u32,
+                        c_error.as_ptr(),
+                    )
                 });
             }
             return ERR_TOKIO_RUNTIME;
@@ -738,13 +859,18 @@ pub extern "C" fn blue_tooth_start_scan() -> i32 {
                 let cb = callbacks;
                 runtime.spawn(async move {
                     if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
-                        fire_error(&cb, &format!("Failed to restart scan: {}", e));
+                        fire_error(
+                            &cb,
+                            classify(&e, ERR_SCAN_START_FAILED),
+                            &format!("Failed to restart scan: {}", e),
+                        );
                     }
                 });
             }
             None => {
                 fire_error(
                     &callbacks,
+                    ERR_NO_ADAPTER,
                     "Cannot restart scan: no cached adapter. Initialize a new scan loop.",
                 );
             }
@@ -758,7 +884,11 @@ pub extern "C" fn blue_tooth_start_scan() -> i32 {
         let manager = match Manager::new().await {
             Ok(m) => m,
             Err(e) => {
-                fire_error(&callbacks, &format!("Failed to create BLE manager: {}", e));
+                fire_error(
+                    &callbacks,
+                    classify(&e, ERR_BLE_STACK_UNAVAILABLE),
+                    &format!("Failed to create BLE manager: {}", e),
+                );
                 SCAN_ACTIVE.store(false, Ordering::SeqCst);
                 return;
             }
@@ -768,6 +898,7 @@ pub extern "C" fn blue_tooth_start_scan() -> i32 {
             Err(e) => {
                 fire_error(
                     &callbacks,
+                    classify(&e, ERR_BLE_STACK_UNAVAILABLE),
                     &format!("Failed to list Bluetooth adapters: {}", e),
                 );
                 SCAN_ACTIVE.store(false, Ordering::SeqCst);
@@ -776,7 +907,7 @@ pub extern "C" fn blue_tooth_start_scan() -> i32 {
         };
 
         if adapters.is_empty() {
-            fire_error(&callbacks, "No Bluetooth adapters found");
+            fire_error(&callbacks, ERR_NO_ADAPTER, "No Bluetooth adapters found");
             SCAN_ACTIVE.store(false, Ordering::SeqCst);
             return;
         }
@@ -790,16 +921,24 @@ pub extern "C" fn blue_tooth_start_scan() -> i32 {
         }
 
         // Unfiltered scan is required for SensorPush HT.w and broadcast beacons
-        if adapter.start_scan(ScanFilter::default()).await.is_err() {
-            fire_error(&callbacks, "Failed to start scan");
+        if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
+            fire_error(
+                &callbacks,
+                classify(&e, ERR_SCAN_START_FAILED),
+                &format!("Failed to start scan: {}", e),
+            );
             SCAN_ACTIVE.store(false, Ordering::SeqCst);
             return;
         }
 
         let mut events = match adapter.events().await {
             Ok(e) => e,
-            Err(_) => {
-                fire_error(&callbacks, "Failed to subscribe to adapter events");
+            Err(e) => {
+                fire_error(
+                    &callbacks,
+                    classify(&e, ERR_SCAN_START_FAILED),
+                    &format!("Failed to subscribe to adapter events: {}", e),
+                );
                 SCAN_ACTIVE.store(false, Ordering::SeqCst);
                 return;
             }
@@ -907,6 +1046,17 @@ pub extern "C" fn blue_tooth_start_scan() -> i32 {
             }
         }
 
+        // The adapter's event stream ended on its own. If the caller still wants
+        // a scan and we are not shutting down, report it before clearing state;
+        // otherwise this is an expected stop.
+        if !SHUTDOWN.load(Ordering::SeqCst) && SCAN_REQUESTED.load(Ordering::SeqCst) {
+            fire_error(
+                &callbacks,
+                ERR_SCAN_ENDED_UNEXPECTEDLY,
+                "Scan event stream ended unexpectedly; the cached adapter was cleared.",
+            );
+        }
+
         // Event stream ended; clean up handles
         if let Some(handle_cache) = SCAN_LOOP_TASK.get()
             && let Ok(mut write_lock) = handle_cache.try_write()
@@ -967,11 +1117,17 @@ pub extern "C" fn blue_tooth_stop_scan() -> i32 {
         match adapter {
             Some(adapter) => {
                 if let Err(e) = adapter.stop_scan().await {
-                    fire_error(&callbacks, &format!("Failed to stop scan: {}", e));
+                    fire_error(
+                        &callbacks,
+                        classify(&e, ERR_SCAN_STOP_FAILED),
+                        &format!("Failed to stop scan: {}", e),
+                    );
                 }
             }
             None => {
-                fire_error(&callbacks, "No active scan to stop.");
+                // Informational only: there is no scan to stop, which already
+                // matches the requested end state.
+                fire_error(&callbacks, ERR_NO_ACTIVE_SCAN, "No active scan to stop.");
             }
         }
     });
@@ -1029,6 +1185,8 @@ pub extern "C" fn blue_tooth_connect(id: *const c_char) -> i32 {
         fire_error_for_device(
             &callbacks,
             &target_id,
+            ERR_CONNECT_IN_PROGRESS,
+            None,
             "A connection attempt is already in progress for this device.",
         );
         return SUCCESS;
@@ -1070,8 +1228,8 @@ pub extern "C" fn blue_tooth_connect(id: *const c_char) -> i32 {
                             });
                         }
                     }
-                    Err(message) => {
-                        fire_error_for_device(&callbacks, &target_id, &message);
+                    Err((error_code, message)) => {
+                        fire_error_for_device(&callbacks, &target_id, error_code, None, &message);
                         if let Ok(c_id) = cstring(&target_id) {
                             fire(&callbacks, |cb| {
                                 (cb.on_connection_state)(c_id.as_ptr(), false)
@@ -1084,6 +1242,8 @@ pub extern "C" fn blue_tooth_connect(id: *const c_char) -> i32 {
                 fire_error_for_device(
                     &callbacks,
                     &target_id,
+                    ERR_DEVICE_NOT_FOUND,
+                    None,
                     "Device not found in cache. Was it discovered during scan?",
                 );
                 if let Ok(c_id) = cstring(&target_id) {
@@ -1158,6 +1318,8 @@ pub extern "C" fn blue_tooth_disconnect(id: *const c_char) -> i32 {
                         fire_error_for_device(
                             &callbacks,
                             &target_id,
+                            classify(&e, ERR_DISCONNECT_FAILED),
+                            None,
                             &format!("Failed to disconnect: {}", e),
                         );
                         // Still notify Java that the state is disconnected so the UI/Java state resets
@@ -1171,6 +1333,8 @@ pub extern "C" fn blue_tooth_disconnect(id: *const c_char) -> i32 {
                         fire_error_for_device(
                             &callbacks,
                             &target_id,
+                            ERR_DISCONNECT_FAILED,
+                            None,
                             "Disconnection attempt timed out after 5 seconds",
                         );
                         if let Ok(c_id) = cstring(&target_id) {
@@ -1182,12 +1346,9 @@ pub extern "C" fn blue_tooth_disconnect(id: *const c_char) -> i32 {
                 }
             }
             None => {
+                // An uncached device is not a failure: the requested end state
+                // (disconnected) already holds. Clean up and report state only.
                 cleanup_device_state(&target_id).await;
-                fire_error_for_device(
-                    &callbacks,
-                    &target_id,
-                    "Device not found in cache. Cannot disconnect.",
-                );
                 if let Ok(c_id) = cstring(&target_id) {
                     fire(&callbacks, |cb| {
                         (cb.on_connection_state)(c_id.as_ptr(), false)
@@ -1253,7 +1414,13 @@ pub extern "C" fn blue_tooth_discover_characteristics(id: *const c_char) -> i32 
                 // arm ends, including on the early return below.
                 let _scan_pause = pause_scan(&callbacks).await;
                 if let Err(e) = peripheral.discover_services().await {
-                    fire_error_for_device(&callbacks, &target_id, &format!("Failed to discover services: {}", e));
+                    fire_error_for_device(
+                        &callbacks,
+                        &target_id,
+                        classify(&e, ERR_DISCOVERY_FAILED),
+                        None,
+                        &format!("Failed to discover services: {}", e),
+                    );
                     return;
                 }
 
@@ -1284,7 +1451,13 @@ pub extern "C" fn blue_tooth_discover_characteristics(id: *const c_char) -> i32 
                 }
             }
             None => {
-                fire_error_for_device(&callbacks, &target_id, "Device not found in cache. Ensure it is connected before discovering.");
+                fire_error_for_device(
+                    &callbacks,
+                    &target_id,
+                    ERR_DEVICE_NOT_FOUND,
+                    None,
+                    "Device not found in cache. Cannot discover characteristics.",
+                );
             }
         }
     });
@@ -1360,6 +1533,7 @@ pub extern "C" fn blue_tooth_read_characteristic(
         match target_peripheral {
             Some(peripheral) => {
                 let characteristics = peripheral.characteristics();
+                let services_not_discovered = characteristics.is_empty();
                 let characteristic = characteristics.into_iter().find(|c| c.uuid == parsed_uuid);
 
                 match characteristic {
@@ -1368,6 +1542,8 @@ pub extern "C" fn blue_tooth_read_characteristic(
                             fire_error_for_device(
                                 &callbacks,
                                 &target_id,
+                                ERR_NOT_READABLE,
+                                Some(&parsed_uuid),
                                 &format!(
                                     "Characteristic {} does not support reading.",
                                     target_uuid_str
@@ -1396,6 +1572,8 @@ pub extern "C" fn blue_tooth_read_characteristic(
                                 fire_error_for_device(
                                     &callbacks,
                                     &target_id,
+                                    classify(&e, ERR_READ_FAILED),
+                                    Some(&parsed_uuid),
                                     &format!(
                                         "Failed to read characteristic {}: {}",
                                         target_uuid_str, e
@@ -1405,10 +1583,23 @@ pub extern "C" fn blue_tooth_read_characteristic(
                         }
                     }
                     None => {
+                        let (error_code, message) = if services_not_discovered {
+                            (
+                                ERR_SERVICES_NOT_DISCOVERED,
+                                "Services and characteristics have not been discovered for this device.".to_string(),
+                            )
+                        } else {
+                            (
+                                ERR_CHARACTERISTIC_NOT_FOUND,
+                                format!("Characteristic {} not found.", target_uuid_str),
+                            )
+                        };
                         fire_error_for_device(
                             &callbacks,
                             &target_id,
-                            &format!("Characteristic {} not found.", target_uuid_str),
+                            error_code,
+                            Some(&parsed_uuid),
+                            &message,
                         );
                     }
                 }
@@ -1417,6 +1608,8 @@ pub extern "C" fn blue_tooth_read_characteristic(
                 fire_error_for_device(
                     &callbacks,
                     &target_id,
+                    ERR_DEVICE_NOT_FOUND,
+                    None,
                     "Device not found in cache. Cannot read.",
                 );
             }
@@ -1509,6 +1702,7 @@ pub extern "C" fn blue_tooth_write_characteristic(
         match target_peripheral {
             Some(peripheral) => {
                 let characteristics = peripheral.characteristics();
+                let services_not_discovered = characteristics.is_empty();
                 let characteristic = characteristics.into_iter().find(|c| c.uuid == parsed_uuid);
 
                 match characteristic {
@@ -1526,6 +1720,8 @@ pub extern "C" fn blue_tooth_write_characteristic(
                                 fire_error_for_device(
                                     &callbacks,
                                     &target_id,
+                                    ERR_NOT_WRITABLE,
+                                    Some(&parsed_uuid),
                                     &format!(
                                         "Characteristic {} does not support writing.",
                                         target_uuid_str
@@ -1553,6 +1749,8 @@ pub extern "C" fn blue_tooth_write_characteristic(
                                 fire_error_for_device(
                                     &callbacks,
                                     &target_id,
+                                    classify(&e, ERR_WRITE_FAILED),
+                                    Some(&parsed_uuid),
                                     &format!(
                                         "Failed to write to characteristic {}: {}",
                                         target_uuid_str, e
@@ -1562,10 +1760,23 @@ pub extern "C" fn blue_tooth_write_characteristic(
                         }
                     }
                     None => {
+                        let (error_code, message) = if services_not_discovered {
+                            (
+                                ERR_SERVICES_NOT_DISCOVERED,
+                                "Services and characteristics have not been discovered for this device.".to_string(),
+                            )
+                        } else {
+                            (
+                                ERR_CHARACTERISTIC_NOT_FOUND,
+                                format!("Characteristic {} not found.", target_uuid_str),
+                            )
+                        };
                         fire_error_for_device(
                             &callbacks,
                             &target_id,
-                            &format!("Characteristic {} not found.", target_uuid_str),
+                            error_code,
+                            Some(&parsed_uuid),
+                            &message,
                         );
                     }
                 }
@@ -1574,6 +1785,8 @@ pub extern "C" fn blue_tooth_write_characteristic(
                 fire_error_for_device(
                     &callbacks,
                     &target_id,
+                    ERR_DEVICE_NOT_FOUND,
+                    None,
                     "Device not found in cache. Cannot write.",
                 );
             }
@@ -1741,12 +1954,16 @@ fn finish_listener_on_stream_end(device_id: &str, generation: u64) {
 // another event -- which would otherwise let a replacement listener deliver
 // the same event a second time. Generic over the stream/item type so this can
 // be driven by a fake stream in tests, with no BLE hardware or adapter involved.
+//
+// Returns `true` when the stream ended on its own (the relay did not observe a
+// cancellation first), so the caller can report the silent subscription loss.
 async fn relay_notifications<S>(
     stream: S,
     mut cancel_rx: watch::Receiver<bool>,
     dev_id: String,
     cb: BlueToothCallbacks,
-) where
+) -> bool
+where
     S: futures::Stream,
     S::Item: NotificationValue,
 {
@@ -1757,13 +1974,13 @@ async fn relay_notifications<S>(
             biased;
 
             _ = cancel_rx.changed() => {
-                break;
+                return false;
             }
             notif = stream.next() => {
                 match notif {
                     Some(notification) => {
                         if *cancel_rx.borrow_and_update() {
-                            break;
+                            return false;
                         }
                         let char_uuid = notification.characteristic_uuid();
                         let payload = notification.payload();
@@ -1781,7 +1998,7 @@ async fn relay_notifications<S>(
                             });
                         }
                     }
-                    None => break,
+                    None => return true,
                 }
             }
         }
@@ -1848,6 +2065,7 @@ pub extern "C" fn blue_tooth_subscribe(
         match target_peripheral {
             Some(peripheral) => {
                 let characteristics = peripheral.characteristics();
+                let services_not_discovered = characteristics.is_empty();
                 let characteristic = characteristics.into_iter().find(|c| c.uuid == parsed_uuid);
                 match characteristic {
                     Some(c) => {
@@ -1860,6 +2078,8 @@ pub extern "C" fn blue_tooth_subscribe(
                             fire_error_for_device(
                                 &callbacks,
                                 &target_id,
+                                ERR_NOT_SUBSCRIBABLE,
+                                Some(&parsed_uuid),
                                 &format!(
                                     "Characteristic {} does not support NOTIFY or INDICATE.",
                                     target_uuid_str
@@ -1912,7 +2132,22 @@ pub extern "C" fn blue_tooth_subscribe(
                                         let notification_stream =
                                             match peripheral_clone.notifications().await {
                                                 Ok(stream) => stream,
-                                                Err(_) => {
+                                                Err(e) => {
+                                                    // subscribe() reported success but no
+                                                    // notification stream could be opened, so
+                                                    // roll back and tell the caller instead of
+                                                    // silently leaving a subscription that can
+                                                    // never deliver data.
+                                                    fire_error_for_device(
+                                                        &cb,
+                                                        &dev_id,
+                                                        ERR_NOTIFICATION_LISTENER_FAILED,
+                                                        Some(&parsed_uuid),
+                                                        &format!(
+                                                            "Failed to open notifications for characteristic {}: {}",
+                                                            parsed_uuid, e
+                                                        ),
+                                                    );
                                                     // Rollback synchronously: removes slot without awaiting itself
                                                     rollback_subscription_listener(
                                                         &dev_id,
@@ -1922,7 +2157,7 @@ pub extern "C" fn blue_tooth_subscribe(
                                                     return;
                                                 }
                                             };
-                                        relay_notifications(
+                                        let stream_ended = relay_notifications(
                                             notification_stream,
                                             cancel_rx,
                                             dev_id.clone(),
@@ -1930,6 +2165,19 @@ pub extern "C" fn blue_tooth_subscribe(
                                         )
                                         .await;
                                         finish_listener_on_stream_end(&dev_id, listener_generation);
+                                        if stream_ended {
+                                            // The relay ended on its own (device dropped the
+                                            // link or the adapter hiccuped) and just cleared
+                                            // this device's subscriptions. Report it so the
+                                            // caller knows notifications stopped.
+                                            fire_error_for_device(
+                                                &cb,
+                                                &dev_id,
+                                                ERR_NOTIFICATION_STREAM_ENDED,
+                                                None,
+                                                "Notification stream ended unexpectedly; subscriptions were cleared.",
+                                            );
+                                        }
                                     });
                                     attach_listener_task(
                                         &target_id,
@@ -1942,6 +2190,8 @@ pub extern "C" fn blue_tooth_subscribe(
                                 fire_error_for_device(
                                     &callbacks,
                                     &target_id,
+                                    classify(&e, ERR_SUBSCRIBE_FAILED),
+                                    Some(&parsed_uuid),
                                     &format!("Failed to subscribe to {}: {}", target_uuid_str, e),
                                 );
                                 if let (Ok(c_id), Ok(c_uuid)) =
@@ -1959,10 +2209,23 @@ pub extern "C" fn blue_tooth_subscribe(
                         }
                     }
                     None => {
+                        let (error_code, message) = if services_not_discovered {
+                            (
+                                ERR_SERVICES_NOT_DISCOVERED,
+                                "Services and characteristics have not been discovered for this device.".to_string(),
+                            )
+                        } else {
+                            (
+                                ERR_CHARACTERISTIC_NOT_FOUND,
+                                format!("Characteristic {} not found.", target_uuid_str),
+                            )
+                        };
                         fire_error_for_device(
                             &callbacks,
                             &target_id,
-                            &format!("Characteristic {} not found.", target_uuid_str),
+                            error_code,
+                            Some(&parsed_uuid),
+                            &message,
                         );
                         if let (Ok(c_id), Ok(c_uuid)) =
                             (cstring(&target_id), cstring(&target_uuid_str))
@@ -1978,6 +2241,8 @@ pub extern "C" fn blue_tooth_subscribe(
                 fire_error_for_device(
                     &callbacks,
                     &target_id,
+                    ERR_DEVICE_NOT_FOUND,
+                    None,
                     "Device not found in cache. Cannot subscribe.",
                 );
                 if let (Ok(c_id), Ok(c_uuid)) = (cstring(&target_id), cstring(&target_uuid_str)) {
@@ -2051,6 +2316,7 @@ pub extern "C" fn blue_tooth_unsubscribe(
         match target_peripheral {
             Some(peripheral) => {
                 let characteristics = peripheral.characteristics();
+                let services_not_discovered = characteristics.is_empty();
                 let characteristic = characteristics.into_iter().find(|c| c.uuid == parsed_uuid);
                 match characteristic {
                     Some(c) => {
@@ -2101,6 +2367,8 @@ pub extern "C" fn blue_tooth_unsubscribe(
                                 fire_error_for_device(
                                     &callbacks,
                                     &target_id,
+                                    classify(&e, ERR_UNSUBSCRIBE_FAILED),
+                                    Some(&parsed_uuid),
                                     &format!(
                                         "Failed to unsubscribe from {}: {}",
                                         target_uuid_str, e
@@ -2121,10 +2389,23 @@ pub extern "C" fn blue_tooth_unsubscribe(
                         }
                     }
                     None => {
+                        let (error_code, message) = if services_not_discovered {
+                            (
+                                ERR_SERVICES_NOT_DISCOVERED,
+                                "Services and characteristics have not been discovered for this device.".to_string(),
+                            )
+                        } else {
+                            (
+                                ERR_CHARACTERISTIC_NOT_FOUND,
+                                format!("Characteristic {} not found.", target_uuid_str),
+                            )
+                        };
                         fire_error_for_device(
                             &callbacks,
                             &target_id,
-                            &format!("Characteristic {} not found.", target_uuid_str),
+                            error_code,
+                            Some(&parsed_uuid),
+                            &message,
                         );
                         if let (Ok(c_id), Ok(c_uuid)) =
                             (cstring(&target_id), cstring(&target_uuid_str))
@@ -2140,6 +2421,8 @@ pub extern "C" fn blue_tooth_unsubscribe(
                 fire_error_for_device(
                     &callbacks,
                     &target_id,
+                    ERR_DEVICE_NOT_FOUND,
+                    None,
                     "Device not found in cache. Cannot unsubscribe.",
                 );
                 if let (Ok(c_id), Ok(c_uuid)) = (cstring(&target_id), cstring(&target_uuid_str)) {
@@ -2726,7 +3009,13 @@ mod tests {
         _success: bool,
     ) {
     }
-    extern "C" fn noop_error(_id: *const c_char, _msg: *const c_char) {}
+    extern "C" fn noop_error(
+        _id: *const c_char,
+        _uuid: *const c_char,
+        _error_code: u32,
+        _msg: *const c_char,
+    ) {
+    }
 
     fn test_callbacks() -> BlueToothCallbacks {
         BlueToothCallbacks {
@@ -3171,12 +3460,9 @@ mod tests {
             .expect("listener registration must start");
 
         let stream = futures::stream::pending::<FakeNotification>();
-        let handle = tokio::spawn(relay_notifications(
-            stream,
-            cancel_rx,
-            device_id.to_string(),
-            test_callbacks(),
-        ));
+        let handle = tokio::spawn(async move {
+            relay_notifications(stream, cancel_rx, device_id.to_string(), test_callbacks()).await;
+        });
         attach_listener_task(device_id, generation, handle);
 
         teardown_listener(device_id).await;
@@ -3240,8 +3526,86 @@ mod tests {
     // ---- Connect error classification ---------------------------------------
 
     #[test]
+    fn classify_maps_known_btleplug_errors_and_uses_fallback() {
+        assert_eq!(
+            classify(&btleplug::Error::PermissionDenied, ERR_READ_FAILED),
+            ERR_PERMISSION_DENIED
+        );
+        assert_eq!(
+            classify(&btleplug::Error::NoAdapterAvailable, ERR_CONNECT_FAILED),
+            ERR_NO_ADAPTER
+        );
+        assert_eq!(
+            classify(&btleplug::Error::DeviceNotFound, ERR_CONNECT_FAILED),
+            ERR_DEVICE_NOT_FOUND
+        );
+        assert_eq!(
+            classify(&btleplug::Error::NotConnected, ERR_READ_FAILED),
+            ERR_NOT_CONNECTED
+        );
+        assert_eq!(
+            classify(
+                &btleplug::Error::NotSupported("unsupported".to_string()),
+                ERR_WRITE_FAILED
+            ),
+            ERR_WRITE_FAILED
+        );
+    }
+
+    #[test]
+    fn sanitize_message_strips_interior_nul_bytes() {
+        assert_eq!(sanitize_message("plain message"), "plain message");
+        assert_eq!(sanitize_message("bad\0message"), "badmessage");
+        assert_eq!(sanitize_message("\0lead\0"), "lead");
+    }
+
+    #[test]
+    fn asynchronous_error_codes_are_distinct_and_positive() {
+        let codes = [
+            ERR_UNKNOWN,
+            ERR_PERMISSION_DENIED,
+            ERR_RUNTIME_INIT_FAILED,
+            ERR_BLE_STACK_UNAVAILABLE,
+            ERR_NO_ADAPTER,
+            ERR_SCAN_START_FAILED,
+            ERR_SCAN_STOP_FAILED,
+            ERR_SCAN_RESUME_FAILED,
+            ERR_NO_ACTIVE_SCAN,
+            ERR_SCAN_ENDED_UNEXPECTEDLY,
+            ERR_DEVICE_NOT_FOUND,
+            ERR_CONNECT_IN_PROGRESS,
+            ERR_CONNECT_TIMEOUT,
+            ERR_CONNECT_FAILED,
+            ERR_DISCONNECT_FAILED,
+            ERR_NOT_CONNECTED,
+            ERR_DISCOVERY_FAILED,
+            ERR_SERVICES_NOT_DISCOVERED,
+            ERR_CHARACTERISTIC_NOT_FOUND,
+            ERR_NOT_READABLE,
+            ERR_NOT_WRITABLE,
+            ERR_NOT_SUBSCRIBABLE,
+            ERR_READ_FAILED,
+            ERR_WRITE_FAILED,
+            ERR_SUBSCRIBE_FAILED,
+            ERR_UNSUBSCRIBE_FAILED,
+            ERR_NOTIFICATION_LISTENER_FAILED,
+            ERR_NOTIFICATION_STREAM_ENDED,
+        ];
+        for (index, code) in codes.iter().enumerate() {
+            assert!(*code > 0, "asynchronous error codes must be positive");
+            assert!(
+                !codes[..index].contains(code),
+                "duplicate asynchronous error code: {}",
+                code
+            );
+        }
+    }
+
+    #[test]
     fn is_retryable_connect_error_classifies_permanent_vs_transient() {
-        assert!(!is_retryable_connect_error(&btleplug::Error::DeviceNotFound));
+        assert!(!is_retryable_connect_error(
+            &btleplug::Error::DeviceNotFound
+        ));
         assert!(!is_retryable_connect_error(
             &btleplug::Error::NoAdapterAvailable
         ));
@@ -3252,9 +3616,9 @@ mod tests {
             &btleplug::Error::PermissionDenied
         ));
         let parse_err = "invalid".parse::<btleplug::api::BDAddr>().unwrap_err();
-        assert!(!is_retryable_connect_error(&btleplug::Error::InvalidBDAddr(
-            parse_err
-        )));
+        assert!(!is_retryable_connect_error(
+            &btleplug::Error::InvalidBDAddr(parse_err)
+        ));
         assert!(is_retryable_connect_error(&btleplug::Error::NotConnected));
     }
 }
