@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -89,6 +90,10 @@ public class BluetoothDevice implements Flow.Publisher<BluetoothEvent>, Comparab
     private final AtomicBoolean atomicBooleanIsWriteInProgress = new AtomicBoolean(false);
     /** The signal strength of the detected device in dBm. */
     private final AtomicReference<Short> atomicReferenceRssi = new AtomicReference<>(null);
+    /** The number of failed communication attempts for this device. */
+    private final AtomicInteger atomicIntegerNumberOfFailedCommunicationAttempts = new AtomicInteger(0);
+    /** The number of failed connection attempts for this device. */
+    private final AtomicInteger atomicIntegerNumberOfFailedConnectionAttempts = new AtomicInteger(0);
     /** The device identifier. */
     private final String deviceID;
 
@@ -422,27 +427,6 @@ public class BluetoothDevice implements Flow.Publisher<BluetoothEvent>, Comparab
     }
 
     /**
-     * Sets rssi for the device.
-     *
-     * @param rssi the devices Received Signal Strength Indicator (in dBm)
-     */
-    public void setRssi(short rssi){
-        AtomicReference<Short> atomicReferenceRssi = getAtomicReferenceRssi();
-        atomicReferenceRssi.set(rssi);
-    }
-
-    /**
-     * Returns the devices Received Signal Strength Indicator (in dBm).
-     *
-     * @return devices Received Signal Strength Indicator (in dBm)
-     */
-    public short getRssi(){
-        AtomicReference<Short> atomicReferenceRssi = getAtomicReferenceRssi();
-        Short rssi = atomicReferenceRssi.get();
-        return rssi != null ? rssi : 0;
-    }
-
-    /**
      * Returns the Connection-in-Process atomic boolean.
      *
      * @return the atomic boolean containing the connection-in-process flag
@@ -475,6 +459,24 @@ public class BluetoothDevice implements Flow.Publisher<BluetoothEvent>, Comparab
      */
     protected AtomicBoolean getAtomicBooleanIsConnected(){
         return atomicBooleanIsConnected;
+    }
+
+    /**
+     * Returns the AtomicInteger holding the number of failed communication attempts for this device.
+     *
+     * @return the AtomicInteger holding the number of failed communication attempts for this device
+     */
+    public AtomicInteger getAtomicIntegerNumberOfFailedCommunicationAttempts(){
+        return atomicIntegerNumberOfFailedCommunicationAttempts;
+    }
+
+    /**
+     * Returns the AtomicInteger holding the number of failed connection attempts for this device.
+     *
+     * @return the AtomicInteger holding the number of failed connection attempts for this device
+     */
+    public AtomicInteger getAtomicIntegerNumberOfFailedConnectionAttempts(){
+        return atomicIntegerNumberOfFailedConnectionAttempts;
     }
 
     /**
@@ -579,6 +581,89 @@ public class BluetoothDevice implements Flow.Publisher<BluetoothEvent>, Comparab
     public boolean isDiscoveryInProcess(){
         AtomicBoolean atomicBooleanIsDiscoveryInProcess = getAtomicBooleanIsDiscoveryInProcess();
         return atomicBooleanIsDiscoveryInProcess.get();
+    }
+
+    /**
+     * Sets rssi for the device.
+     *
+     * @param rssi the devices Received Signal Strength Indicator (in dBm)
+     */
+    public void setRssi(short rssi){
+        AtomicReference<Short> atomicReferenceRssi = getAtomicReferenceRssi();
+        atomicReferenceRssi.set(rssi);
+    }
+
+    /**
+     * Returns the devices Received Signal Strength Indicator (in dBm).
+     *
+     * @return devices Received Signal Strength Indicator (in dBm)
+     */
+    public short getRssi(){
+        AtomicReference<Short> atomicReferenceRssi = getAtomicReferenceRssi();
+        Short rssi = atomicReferenceRssi.get();
+        return rssi != null ? rssi : 0;
+    }
+
+    /**
+     * increments the number of failed communication attempts for this device.
+     */
+    public void incrementNumberOfFailedCommunicationAttempts(){
+        Logger logger = BluetoothDevice.getLogger();
+        String deviceID = getDeviceID();
+        String deviceName = getDeviceName();
+        AtomicInteger atomicIntegerNumberOfFailedCommunicationAttempts = getAtomicIntegerNumberOfFailedCommunicationAttempts();
+        int failedCommunicationAttempts = atomicIntegerNumberOfFailedCommunicationAttempts.incrementAndGet();
+        String message = "Number of failed communication attempts for "+ deviceID + "(" +deviceName + "): " + failedCommunicationAttempts;
+        logger.error(message);
+    }
+
+    /**
+     * Returns the number of failed communication attempts for this device.
+     *
+     * @return number of failed communication attempts for this device
+     */
+    public int getNumberOfFailedCommunicationAttempts(){
+        AtomicInteger atomicIntegerNumberOfFailedCommunicationAttempts = getAtomicIntegerNumberOfFailedCommunicationAttempts();
+        return atomicIntegerNumberOfFailedCommunicationAttempts.get();
+    }
+
+    /**
+     * resets the number of failed communication attempts for this device to 0.
+     */
+    public void resetNumberOfFailedCommunicationAttempts(){
+        AtomicInteger atomicIntegerNumberOfFailedCommunicationAttempts = getAtomicIntegerNumberOfFailedCommunicationAttempts();
+        atomicIntegerNumberOfFailedCommunicationAttempts.set(0);
+    }
+
+    /**
+     * increments the number of failed connection attempts for this device.
+     */
+    public void incrementNumberOfFailedConnectionAttempts(){
+        Logger logger = BluetoothDevice.getLogger();
+        String deviceID = getDeviceID();
+        String deviceName = getDeviceName();
+        AtomicInteger atomicIntegerNumberOfFailedConnectionAttempts = getAtomicIntegerNumberOfFailedConnectionAttempts();
+        int failedConnectionAttempts = atomicIntegerNumberOfFailedConnectionAttempts.incrementAndGet();
+        String message = "Number of failed connection attempts for "+ deviceID + "(" +deviceName + "): " + failedConnectionAttempts;
+        logger.error(message);
+    }
+
+    /**
+     * Returns the number of failed connection attempts for this device.
+     *
+     * @return number of failed connection attempts for this device
+     */
+    public int getNumberOfFailedConnectionAttempts(){
+        AtomicInteger atomicIntegerNumberOfFailedConnectionAttempts = getAtomicIntegerNumberOfFailedConnectionAttempts();
+        return atomicIntegerNumberOfFailedConnectionAttempts.get();
+    }
+
+    /**
+     * resets the number of failed connection attempts for this device to 0.
+     */
+    public void resetNumberOfFailedConnectionAttempts(){
+        AtomicInteger atomicIntegerNumberOfFailedConnectionAttempts = getAtomicIntegerNumberOfFailedConnectionAttempts();
+        atomicIntegerNumberOfFailedConnectionAttempts.set(0);
     }
 
     /**
