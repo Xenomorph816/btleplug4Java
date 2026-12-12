@@ -341,6 +341,8 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
                         }
                         detectedDevice.setConnected();
                         detectedDevice.clearDiscoveryInProcess();
+                        detectedDevice.resetNumberOfFailedConnectionAttempts();
+                        detectedDevice.resetNumberOfFailedCommunicationAttempts();
                         processBluetoothDeviceDiscoveryCompleteForAllServiceListener(detectedDevice);
                         processDiscoveryCompleteForBluetoothDevice(detectedDevice);
                         BluetoothDeviceDiscoveryCompleteEvent bluetoothDeviceDiscoveryCompleteEvent = new BluetoothDeviceDiscoveryCompleteEvent(detectedDevice);
@@ -501,7 +503,10 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
                 errorLog.append(": ").append(errorMessage);
                 logger.error(errorLog.toString());
                 BluetoothEventError bluetoothEventError = BluetoothEventError.buildBluetoothEventError(
-                        deviceId, characteristicsUuid, errorCode, errorMessage);
+                        deviceId,
+                        characteristicsUuid,
+                        errorCode,
+                        errorMessage);
                 addBluetoothEvent(bluetoothEventError);
             }
         };
@@ -659,8 +664,23 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
             case BluetoothDataEventSubscribeToCharacteristics bluetoothDataEventSubscribeToCharacteristics -> processBluetoothDataEventSubscribeToCharacteristics(bluetoothDataEventSubscribeToCharacteristics);
             case BluetoothDataEventUnsubscribeFromCharacteristics bluetoothDataEventUnsubscribeFromCharacteristics -> processBluetoothDataEventUnsubscribe(bluetoothDataEventUnsubscribeFromCharacteristics);
             case BluetoothEventProcessData bluetoothEventProcessData -> processBluetoothEventProcessData(bluetoothEventProcessData);
+            case BluetoothEventForgetBluetoothDevice bluetoothEventForgetBluetoothDevice -> processBluetoothEventForgetBluetoothDevice(bluetoothEventForgetBluetoothDevice);
             case BluetoothEventError bluetoothEventError -> processBluetoothEventError(bluetoothEventError);
             default -> logger.error("Unknown BluetoothDataEvent: {}", currentBluetoothEvent.getClass().descriptorString());
+        }
+    }
+
+    /**
+     * Processes a Bluetooth event that contains the BluetoothDevice to be forgotten.
+     *
+     * @param bluetoothEventForgetBluetoothDevice the event containing the BluetoothDevice to be forgotten
+     */
+    private void processBluetoothEventForgetBluetoothDevice(BluetoothEventForgetBluetoothDevice bluetoothEventForgetBluetoothDevice) {
+        String bluetoothDeviceId = bluetoothEventForgetBluetoothDevice.getDeviceId();
+        Map<String, BluetoothDevice> detectedDevices = getDetectedBluetoothDevices();
+        boolean containsDeviceId = detectedDevices.containsKey(bluetoothDeviceId);
+        if(containsDeviceId){
+            detectedDevices.remove(bluetoothDeviceId);
         }
     }
 
@@ -672,10 +692,17 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
      */
     private void processBluetoothEventError(BluetoothEventError bluetoothEventError) {
         String deviceId = bluetoothEventError.getDeviceId();
-        if(deviceId != null){
-            BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
-            if(bluetoothDevice != null){
-                bluetoothDevice.clearDiscoveryInProcess();
+        int errorCode = bluetoothEventError.getErrorCode();
+        BluetoothDevice bluetoothDevice = getDetectedBluetoothDevice(deviceId);
+        if(bluetoothDevice != null){
+            switch(errorCode){
+                case BtleplugNativeLibrary.ERROR_WRITE_FAILED,
+                     BtleplugNativeLibrary.ERROR_READ_FAILED,
+                     BtleplugNativeLibrary.ERROR_SUBSCRIBE_FAILED,
+                     BtleplugNativeLibrary.ERROR_UNSUBSCRIBE_FAILED -> bluetoothDevice.incrementNumberOfFailedCommunicationAttempts();
+                case BtleplugNativeLibrary.ERROR_CONNECT_TIMEOUT,
+                     BtleplugNativeLibrary.ERROR_CONNECT_FAILED -> bluetoothDevice.incrementNumberOfFailedConnectionAttempts();
+                case BtleplugNativeLibrary.ERROR_DISCOVERY_FAILED -> bluetoothDevice.clearDiscoveryInProcess();
             }
         }
         processBluetoothEventErrorForAllServiceListener(bluetoothEventError);
@@ -804,6 +831,7 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
                     device.connect();
                 } catch (Exception exception) {
                     device.clearConnectionInProcess();
+                    device.incrementNumberOfFailedConnectionAttempts();
                     logger.error(exception.getMessage(),exception);
                     if(completableFutureOnDeviceConnectionCompleteEvent != null){
                         completableFutureOnDeviceConnectionCompleteEvent.completeExceptionally(exception);
@@ -831,6 +859,7 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
             try{
                 bluetoothDevice.unsubscribe(serviceUUID, characteristicsUUID);
             } catch (Exception exception) {
+                bluetoothDevice.incrementNumberOfFailedCommunicationAttempts();
                 Logger logger = BluetoothManager.getLogger();
                 logger.error(exception.getMessage(),exception);
                 CompletableFuture<BluetoothDataEventUnsubscribeFromCharacteristicsCompleted> nextCompletableFuture = bluetoothDevice.getNextCompletableFutureBluetoothDataEventUnsubscribeFromCharacteristicsCompleted(characteristicsUUID);
@@ -855,6 +884,7 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
             try{
                 bluetoothDevice.subscribe(serviceUUID, characteristicsUUID);
             } catch (Exception exception) {
+                bluetoothDevice.incrementNumberOfFailedCommunicationAttempts();
                 Logger logger = BluetoothManager.getLogger();
                 logger.error(exception.getMessage(),exception);
                 CompletableFuture<BluetoothDataEventSubscribeToCharacteristicsCompleted> nextCompletableFutureBluetoothDataEventSubscribeToCharacteristicsCompleted = bluetoothDevice.getNextCompletableFutureBluetoothDataEventSubscribeToCharacteristicsCompleted(characteristicsUUID);
@@ -881,6 +911,7 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
                 int dataLength = bluetoothDataEventWriteToCharacteristics.getDataLength();
                 bluetoothDevice.writeDataToCharacteristic(serviceUUID, characteristicsUUID, dataToWrite, dataLength);
             } catch (Exception exception) {
+                bluetoothDevice.incrementNumberOfFailedCommunicationAttempts();
                 Logger logger = BluetoothManager.getLogger();
                 logger.error(exception.getMessage(),exception);
                 CompletableFuture<BluetoothDataEventWriteToCharacteristicsCompleted> nextCompletableFutureBluetoothDataEventWriteToCharacteristicsCompleted = bluetoothDevice.getNextCompletableFutureBluetoothDataEventWriteToCharacteristicsCompleted(characteristicsUUID);
@@ -905,6 +936,7 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
             try{
                 bluetoothDevice.readCharacteristic(serviceUUID, characteristicsUUID);
             } catch (Exception exception) {
+                bluetoothDevice.incrementNumberOfFailedCommunicationAttempts();
                 Logger logger = BluetoothManager.getLogger();
                 logger.error(exception.getMessage(),exception);
                 CompletableFuture<BluetoothDataEventReadFromCharacteristicsCompleted> nextCompletableFutureBluetoothDataEventReadFromCharacteristicsCompleted = bluetoothDevice.getNextCompletableFutureBluetoothDataEventReadFromCharacteristicsCompleted(characteristicsUUID);
