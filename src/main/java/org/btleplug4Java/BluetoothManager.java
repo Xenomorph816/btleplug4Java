@@ -599,11 +599,16 @@ public class BluetoothManager implements AutoCloseable, Flow.Publisher<Bluetooth
 
     /**
      * Returns the detected device for the given ID, or {@code null} if not found.
+     * A {@code null} device ID (used by global/adapter errors) always yields {@code null},
+     * since the detected-devices map does not permit a {@code null} key.
      *
-     * @param deviceId the device identifier
+     * @param deviceId the device identifier, may be {@code null}
      * @return the matching {@link BluetoothDevice}, or {@code null}
      */
     public BluetoothDevice getDetectedBluetoothDevice(String deviceId) {
+        if(deviceId == null){
+            return null;
+        }
         Map<String, BluetoothDevice> detectedDevices = getDetectedBluetoothDevices();
         return detectedDevices.get(deviceId);
     }
