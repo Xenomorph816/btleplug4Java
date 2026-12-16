@@ -35,6 +35,7 @@ A Java library for Bluetooth Low Energy (BLE) communication that wraps the robus
 - **Asynchronous & Reactive API:** Leverages Rust's Tokio async runtime under the hood while exposing modern Java concurrency paradigms via `CompletableFuture` and Java 9 Reactive Streams (`Flow.Publisher<BluetoothEvent>`).
 - **Full GATT Operations:** Device discovery, connect/disconnect, service and characteristic discovery, reads, writes (with and without response), and subscribe/unsubscribe.
 - **Thread-Safe Runtime:** Device state, listeners, and pending operations are held in concurrent collections; queued events are processed on a dedicated single-thread executor, and device-found/discovery futures complete on a second executor.
+- **Cache Control and Failure Tracking:** Forget a cached device by enqueuing a `BluetoothEventForgetBluetoothDevice`, and inspect per-device connection/communication failure counters (`getNumberOfFailedConnectionAttempts()`, `getNumberOfFailedCommunicationAttempts()`) when building retry logic.
 - **Clean Shutdown:** `BluetoothManager` implements `AutoCloseable` and exposes `shutdown()`/`close()` to stop scanning, terminate the native runtime, and stop the event-processing executors.
 - **Modular JAR:** Includes a `module-info.java` module descriptor (`btleplug4Java`) and exports the API, event, and exception packages.
 
@@ -72,7 +73,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.xenomorph816:btleplug4java:0.5.0'
+    implementation 'io.github.xenomorph816:btleplug4java:0.5.3'
 }
 ```
 ### Maven
@@ -83,7 +84,7 @@ dependencies {
   <dependency>
     <groupId>io.github.xenomorph816</groupId>
     <artifactId>btleplug4java</artifactId>
-    <version>0.5.0</version>
+    <version>0.5.3</version>
   </dependency>
 ```
 
@@ -358,6 +359,29 @@ bluetoothManager.addBluetoothEvent(disconnectEvent);
 disconnected.thenRun(() -> System.out.println("Disconnected"));
 ```
 
+### Forgetting a Cached Device
+`BluetoothManager` caches every discovered device by ID. To remove one from that cache, enqueue a `BluetoothEventForgetBluetoothDevice` (the event loop performs the removal in order with other queued work):
+
+```java
+BluetoothDevice device = bluetoothManager.getDetectedBluetoothDevice(deviceId);
+if (device != null) {
+    bluetoothManager.addBluetoothEvent(
+            BluetoothEventForgetBluetoothDevice.buildBluetoothEventForgetBluetoothDevice(device));
+}
+```
+
+Forgetting is **cache-only**: it does not disconnect the device, unsubscribe characteristics, or clear any native state. Connection, discovery, data, write, subscribe, and unsubscribe callbacks that arrive for a forgotten ID are logged as `Device not found` and dropped (error events are still fanned out to listeners). If the device is seen again by the scanner, the manager creates a new `BluetoothDevice` instance for it.
+
+### Connection and Communication Failure Counters
+Each `BluetoothDevice` tracks two counters that you can use in application-level retry policy:
+
+```java
+int connectionFailures = device.getNumberOfFailedConnectionAttempts();
+int communicationFailures = device.getNumberOfFailedCommunicationAttempts();
+```
+
+The manager increments the connection counter when processing `ERROR_CONNECT_TIMEOUT`/`ERROR_CONNECT_FAILED` events (and when a queued connect command throws), and the communication counter for `ERROR_READ_FAILED`, `ERROR_WRITE_FAILED`, `ERROR_SUBSCRIBE_FAILED`, and `ERROR_UNSUBSCRIBE_FAILED` events (and when a queued read/write/subscribe/unsubscribe command throws). A successful GATT discovery resets both counters. Direct `BluetoothDevice` calls that throw synchronously are not counted by the manager. Counter updates are observability only: they do not trigger retries or alter native behavior.
+
 ### Subscribing to Notifications
 Register a `BluetoothDataListener` for the characteristic, then enqueue a `BluetoothDataEventSubscribeToCharacteristics` (or call `device.subscribe()` directly). Incoming notifications are delivered to `processData()`; `unsubscribe()` removes the listener when the native side confirms success.
 
@@ -522,6 +546,7 @@ Event coverage differs by publisher: `BluetoothManager` publishes discovery, con
 | `BluetoothEvent` | Base interface for all BLE events emitted by `Flow.Publisher` instances |
 | `BluetoothDataEvent` | Interface for enqueued data operations; adds service and characteristic UUID accessors |
 | `BluetoothEventError` | Event carrying an optional device ID (`null` for global/adapter errors), optional characteristic UUID, positive error code, and error message |
+| `BluetoothEventForgetBluetoothDevice` | Queued command that removes a device from the manager's cache (no native disconnect or cleanup) |
 | `BluetoothDeviceFoundEvent` | Discovery event carrying device ID, name, RSSI, and advertised service UUIDs |
 
 ## Troubleshooting
