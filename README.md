@@ -73,7 +73,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.xenomorph816:btleplug4java:0.5.3'
+    implementation 'io.github.xenomorph816:btleplug4java:0.5.2'
 }
 ```
 ### Maven
@@ -84,7 +84,7 @@ dependencies {
   <dependency>
     <groupId>io.github.xenomorph816</groupId>
     <artifactId>btleplug4java</artifactId>
-    <version>0.5.3</version>
+    <version>0.5.2</version>
   </dependency>
 ```
 
